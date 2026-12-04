@@ -16,3 +16,6 @@ Capabilities the team deliberately deferred. This file feeds section 5 of the re
 | Per-user bandwidth or session quotas | Not required | Token buckets per user in the relay | — |
 | Dissectors beyond POP3 (FTP, HTTP Basic, SMTP AUTH) | Statement asks for POP3 at least | One dissector per protocol behind the D2 interface | — |
 | Metrics export (Prometheus text format) | Management protocol covers monitoring | A read-only HTTP endpoint, or a management command emitting the format | — |
+
+| Happy Eyeballs (RFC 8305) connection racing | Sequential attempts meet §1.4 with simpler state | Staggered parallel attempts with cancellation, IPv6-first interleaving | ADR-0018 |
+| Configurable destination access rules beyond loopback | Only the management port needed protecting in D1 | CIDR allow/deny lists per role, managed at runtime | ADR-0019 |

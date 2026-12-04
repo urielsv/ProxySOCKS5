@@ -11,6 +11,7 @@ Conventions in [README.md](README.md). Terms in **bold** are defined in [GLOSSAR
 | NFR-003 | Data MUST stream through fixed-size per-**session** buffers; no component may hold a whole message or stream in memory. Parsers MUST accept input split at any byte boundary. | §2.3 | statement | D1 |
 | NFR-004 | The report MUST include stress-test results answering at least: the maximum number of simultaneous **sessions** supported, and how throughput degrades as **sessions** grow. | §2.3 | statement | D1 |
 | NFR-005 | *(team)* Stress tests MUST be reproducible from `tools/` with the parameters and environment recorded next to the results in `docs/report/stress/`. | §2.3, ADR-0016 | team | D1 |
+| NFR-025 | *(team)* A stress load step passes only with zero connect, reply or authentication failures, zero unexpected closes, handshake p99 ≤ 1 s and echo p99 ≤ 100 ms. Steps are held 30 s, and the reported maximum is confirmed with a 60 s hold. Every load point also has a run without the proxy, and a point counts only if the load generator is not the bottleneck. Runs default to one host with pinned cores. | Research #6 | team | D1 |
 | NFR-006 | One slow, idle or malicious peer MUST NOT delay any other **session** or **management session**. | §2.3 | team | D1 |
 | NFR-007 | Every read and write MUST handle partial transfers: resume from where it stopped, keep unwritten data buffered, and stop reading a side whose peer cannot accept more (backpressure). | §3 | statement | D1 |
 
