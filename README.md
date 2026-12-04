@@ -31,7 +31,7 @@ Command-line options follow the course staff's arguments document (BR-010), not 
 
 ## Contributing
 
-1. Enable the git hooks once per clone: `git config core.hooksPath .githooks`.
+1. Git hooks in `.githooks/` enable themselves: Kiro and Claude Code run `tools/agents/ensure-git-hooks.sh` at session start, and `make` will too once the Makefile lands. Without either, run `sh tools/agents/ensure-git-hooks.sh` once.
 2. Read [`AGENTS.md`](AGENTS.md): the constitution, engineering rules and workflow. It applies to humans and agents alike.
 3. Branch as `<type>/<slug>`, commit with [Conventional Commits](https://www.conventionalcommits.org/), and open a PR into `main`. Nobody pushes to `main` ([ADR-0015](docs/adr/0015-pr-only-conventional-commits.md)).
 

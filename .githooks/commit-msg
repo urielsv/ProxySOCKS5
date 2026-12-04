@@ -1,6 +1,6 @@
 #!/bin/sh
 # Validates the commit subject against Conventional Commits (ADR-0015).
-# Enable once per clone: git config core.hooksPath .githooks
+# Enabled automatically by tools/agents/ensure-git-hooks.sh.
 
 msg_file="$1"
 subject=$(sed -n '/^[^#]/{p;q;}' "$msg_file")
