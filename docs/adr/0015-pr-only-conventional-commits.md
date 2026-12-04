@@ -18,5 +18,5 @@ Squash merging keeps `main` readable while the branch history stays in the PR. T
 
 ## Consequences
 
-- Local hooks are opt-in per clone (`git config core.hooksPath .githooks`); CI is the real gate.
+- Git cannot enable hooks from a clone by itself (that would let any repository run code on checkout), so `tools/agents/ensure-git-hooks.sh` sets `core.hooksPath=.githooks` for the clone. Kiro and Claude Code run it at session start, and the Makefile's default target will run it once the Makefile exists, so every contributor gets the hooks without a manual step. A hooks path someone set on purpose is left alone. CI is still the real gate.
 - Commits inside a PR should still be conventional, since they show up in the PR record.

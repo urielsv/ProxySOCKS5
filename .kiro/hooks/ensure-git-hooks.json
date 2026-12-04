@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Enable git hooks",
+      "trigger": "SessionStart",
+      "description": "Points this clone's git at .githooks/ so the Conventional Commits and format hooks run without manual setup (ADR-0015).",
+      "action": {
+        "type": "command",
+        "command": "sh tools/agents/ensure-git-hooks.sh",
+        "timeout": 10
+      }
+    }
+  ]
+}

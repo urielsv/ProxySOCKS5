@@ -51,7 +51,7 @@ Spec-driven development with the skills in `.agents/skills/`:
 
 - Never commit to `main`. Branch as `<type>/<slug>` and open a PR; PRs are squash-merged, so the PR title is the final commit.
 - [Conventional Commits](https://www.conventionalcommits.org/) for commits and PR titles. Types: `feat fix docs refactor perf test build ci chore revert`. Scopes: `server socks auth mgmt client selector parser resolver log metrics tools docs adr agents ci build report`.
-- Enable the local hooks once per clone: `git config core.hooksPath .githooks`.
+- Git hooks in `.githooks/` are enabled automatically by `tools/agents/ensure-git-hooks.sh`, which agent session-start hooks run (and `make`, once the Makefile exists).
 
 ## Agent skills
 
