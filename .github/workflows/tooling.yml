@@ -1,0 +1,24 @@
+name: tooling
+
+# Checks the repository's own tooling until the C build exists; the full
+# CI gate (NFR-018) lands with the first Makefile.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hooks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax
+        run: for f in .githooks/* tools/agents/*.sh; do sh -n "$f"; done
+      - name: Agent guardrail tests
+        run: sh tools/agents/git-guardrails_test.sh
+      - name: Skill symlinks resolve
+        run: |
+          for l in .kiro/skills/* .claude/skills/*; do
+            test -f "$l/SKILL.md" || { echo "broken skill link: $l"; exit 1; }
+          done

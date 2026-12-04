@@ -1,0 +1,24 @@
+#!/bin/sh
+# Checks staged C sources against .clang-format (ADR-0015).
+# Course material under reference/ is never formatted.
+
+files=$(git diff --cached --name-only --diff-filter=ACMR -- '*.c' '*.h' | grep -v '^reference/')
+[ -z "$files" ] && exit 0
+
+if ! command -v clang-format >/dev/null 2>&1; then
+    echo "pre-commit: clang-format not found; skipping format check (CI still enforces it)." >&2
+    exit 0
+fi
+
+bad=""
+for f in $files; do
+    if ! git show ":$f" | clang-format --dry-run --Werror --assume-filename="$f" >/dev/null 2>&1; then
+        bad="$bad $f"
+    fi
+done
+
+if [ -n "$bad" ]; then
+    echo "pre-commit: not formatted:$bad" >&2
+    echo "Run: clang-format -i$bad && git add$bad" >&2
+    exit 1
+fi

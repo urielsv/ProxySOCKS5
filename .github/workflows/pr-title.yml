@@ -1,0 +1,51 @@
+name: pr-title
+
+# The PR title becomes the squash commit on main, so it must be a
+# Conventional Commit (ADR-0015). Types and scopes mirror AGENTS.md.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  conventional-title:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            docs
+            refactor
+            perf
+            test
+            build
+            ci
+            chore
+            revert
+          scopes: |
+            server
+            socks
+            auth
+            mgmt
+            client
+            selector
+            parser
+            resolver
+            log
+            metrics
+            tools
+            docs
+            adr
+            agents
+            ci
+            build
+            report
+          requireScope: false
+          subjectPattern: ^[^A-Z ].*[^.]$
+          subjectPatternError: The description must start lowercase and must not end with a period.
