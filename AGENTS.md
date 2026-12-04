@@ -23,6 +23,7 @@ Every spec, ticket and change respects these. A change that cannot is escalated 
 | Our protocol definitions (management) | `docs/rfc/` |
 | Deferred ideas, report §5 | `docs/extensions.md` |
 | Report sources (PDF committed) | `docs/report/` |
+| Diagrams (`diagram-design` skill: HTML+SVG source, exported SVG/PNG for the report) | `docs/diagrams/` |
 | Domain vocabulary | `GLOSSARY.md` |
 | Course originals (never build or edit) | `reference/course-material/` |
 | Dev tools: stress, mocks, lab, profiling | `tools/` |
