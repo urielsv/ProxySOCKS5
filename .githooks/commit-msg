@@ -1,0 +1,31 @@
+#!/bin/sh
+# Validates the commit subject against Conventional Commits (ADR-0015).
+# Enable once per clone: git config core.hooksPath .githooks
+
+msg_file="$1"
+subject=$(sed -n '/^[^#]/{p;q;}' "$msg_file")
+
+# Let git's own generated messages through.
+case "$subject" in
+    "Merge "* | "Revert \""* | "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
+esac
+
+types='feat|fix|docs|refactor|perf|test|build|ci|chore|revert'
+scopes='server|socks|auth|mgmt|client|selector|parser|resolver|log|metrics|tools|docs|adr|agents|ci|build|report'
+pattern="^($types)(\\(($scopes)\\))?!?: [^ ].{0,98}[^.]$"
+
+if printf '%s\n' "$subject" | grep -Eq "$pattern"; then
+    exit 0
+fi
+
+cat >&2 <<EOF
+commit-msg: subject is not a Conventional Commit.
+
+  got:      $subject
+  expected: <type>(<scope>): <description>
+
+  types:  $(printf '%s' "$types" | tr '|' ' ')
+  scopes: $(printf '%s' "$scopes" | tr '|' ' ')
+  rules:  description starts without a space, no trailing period, subject at most 100 characters.
+EOF
+exit 1

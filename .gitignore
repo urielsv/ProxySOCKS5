@@ -1,0 +1,39 @@
+# Build outputs
+/build/
+/bin/
+*.o
+*.d
+*.a
+*.so
+*.dSYM/
+
+# Tests and coverage
+*.gcda
+*.gcno
+*.gcov
+/coverage/
+
+# Profiling and stress output (curated results go to docs/report/stress/)
+perf.data*
+massif.out.*
+callgrind.out.*
+*.heaptrack.*
+/tools/**/out/
+
+# Delivery artifacts (produced by `make dist`)
+/dist/
+
+# Tool caches
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Editors and OS
+.vscode/*
+!.vscode/launch.json
+.idea/
+*.swp
+.DS_Store
+
+# Local agent scratch
+/.scratch/
