@@ -42,6 +42,7 @@ Everything the team adds on top of the **statement**, so graders and teammates c
 | Addition | Where | Decision |
 |---|---|---|
 | Agent skills (Matt Pocock) shared by Kiro, Claude Code and Codex | `.agents/skills/`, `skills-lock.json` | ADR-0001 |
+| Diagram skill `diagram-design` (MIT, community) for architecture, state machine and sequence diagrams | `.agents/skills/diagram-design/`, output in `docs/diagrams/` | ADR-0001 |
 | Project skill `nio-review` | `.agents/skills/nio-review/` | ADR-0001 |
 | Git hooks: Conventional Commits check, clang-format | `.githooks/` | ADR-0015 |
 | Agent guardrail hooks against pushes to `main` and destructive git | `tools/agents/git-guardrails.sh`, wired in `.kiro/hooks/` and `.claude/settings.json` | ADR-0015 |
