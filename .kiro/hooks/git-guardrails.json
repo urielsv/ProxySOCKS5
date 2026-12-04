@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Git guardrails",
+      "trigger": "PreToolUse",
+      "description": "Blocks pushes to main, force pushes and destructive git commands from agent shell calls (ADR-0015).",
+      "matcher": "execute_bash|shell|bash|Bash",
+      "action": {
+        "type": "command",
+        "command": "sh tools/agents/git-guardrails.sh",
+        "timeout": 10
+      }
+    }
+  ]
+}
