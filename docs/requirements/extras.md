@@ -11,14 +11,18 @@ Everything the team adds on top of the **statement**, so graders and teammates c
 | FR-010 | RFC 1929 failure handling and length limits | Edge cases of RFC 1929 |
 | FR-011 | Malformed handshake handling | Robustness |
 | FR-012 | Graceful shutdown on signals | Clean demos, valgrind runs |
+| FR-013 | Loopback destinations denied by default | Protects the management port, ADR-0019 |
+| FR-014–FR-016 | Early data kept, complete replies delivered before close, destination validation and IP literals in ATYP `0x03` | Real client behaviour, research #5 |
 | FR-032, FR-033 | User deletion closes sessions; last-admin invariants | Security, ADR-0007 |
 | FR-034 | Volatile user store and settings | Scope, ADR-0009 |
 | FR-041–FR-043 | Access record fields, failed-auth records, query via management | Answers §1.8's complaint scenario, ADR-0010 |
 | FR-052 | Versioned greeting, admin-only management | ADR-0006, ADR-0007 |
 | FR-054 | Watch mode in the management client | Live verification, ADR-0016 |
+| FR-055 | Management client on the non-blocking selector | Removes grading risk, ADR-0020 |
 | FR-061, FR-062 | Dissector switch and admin-only credential query | D2 design room |
 | NFR-002 | No descriptor ceiling below `RLIMIT_NOFILE` | ADR-0003 |
 | NFR-005 | Reproducible stress tests | Report credibility |
+| NFR-025 | Stress pass criteria and the no-proxy baseline | Report credibility, research #6 |
 | NFR-006 | No head-of-line blocking between peers | Availability |
 | NFR-008–NFR-010, NFR-012, NFR-024 | Timeouts, limits, backpressure on `EMFILE`, bounded resolver, buffer size | Availability, ADR-0004 |
 | NFR-011, NFR-013–NFR-015 | Security baseline, input validation, brute-force limits, isolation | ADR-0007, ADR-0008 |
@@ -34,8 +38,8 @@ Everything the team adds on top of the **statement**, so graders and teammates c
 | ID | Detail added |
 |---|---|
 | FR-001 | Target of 1000 sessions, not only 500 |
-| FR-006 | Per-attempt timeout; last failure is reported |
-| FR-007 | errno → reply code mapping |
+| FR-006 | Per-attempt timeout; sequential attempts; `0x05` preferred when any attempt was refused (ADR-0018) |
+| FR-007 | errno → reply code mapping, including `0x02` for policy and `0x06` for connect timeout |
 
 ## Tooling and process (not graded features)
 

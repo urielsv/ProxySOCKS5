@@ -20,3 +20,10 @@ Why the project is shaped the way it is. Format and the bar for writing one: `.a
 | [0014](0014-report-markdown-to-committed-pdf.md) | The report is Markdown rendered to a committed PDF |
 | [0015](0015-pr-only-conventional-commits.md) | Squash-merged PRs with Conventional Commits |
 | [0016](0016-docker-compose-lab.md) | Build profiles and a Docker Compose lab |
+| [0017](0017-layered-module-architecture.md) | Layered module architecture with downward-only dependencies |
+| [0018](0018-sequential-address-attempts.md) | Resolved addresses are tried one at a time, in resolver order |
+| [0019](0019-deny-loopback-destinations.md) | Loopback destinations are denied by default |
+| [0020](0020-client-uses-selector.md) | The management client uses the same non-blocking selector |
+| [0021](0021-session-state-machine.md) | Session state machine with per-phase deadlines and a lingering close |
+| [0022](0022-dissector-read-tap.md) | Dissectors tap relay bytes on the read path, behind a fixed interface |
+| [0023](0023-single-non-recursive-makefile.md) | One non-recursive Makefile with build profiles |
