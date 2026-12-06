@@ -46,8 +46,6 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	lag := fs.Duration("lag-p99", 10*time.Millisecond, "schedule-lag validity threshold")
 	coreMax := fs.Float64("core-max", 80, "generator CPU ceiling, recorded for the validity check")
 	refRatio := fs.Float64("ref-ratio", 1.5, "reference ratio, recorded for the validity check")
-	_ = fs.Int("proxy-pid", 0, "accepted for later tasks")
-	_ = fs.String("mock-stats", "", "accepted for later tasks")
 	if err := fs.Parse(args); err != nil {
 		return 3
 	}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand"
 	"net"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -59,7 +60,7 @@ type Config struct {
 }
 
 // Run writes the run directory and returns the process exit code.
-func Run(ctx context.Context, cfg Config) (int, string) {
+func Run(ctx context.Context, cfg Config) (code int, msg string) {
 	if msg := validate(cfg); msg != "" {
 		return 3, msg
 	}
@@ -83,14 +84,23 @@ func Run(ctx context.Context, cfg Config) (int, string) {
 	if err != nil {
 		return 3, err.Error()
 	}
-	defer w.Close()
+	defer func() {
+		// A passed run whose files did not flush is not a pass.
+		if cerr := w.Close(); cerr != nil && code == 0 {
+			code = 3
+			msg = cerr.Error()
+		}
+	}()
 	if err := w.Params(toParams(cfg)); err != nil {
 		return 3, err.Error()
 	}
 	if err := w.StubREADME(id); err != nil {
 		return 3, err.Error()
 	}
-	ref, refChecked := loadRef(cfg.Reference)
+	ref, refChecked, err := loadRef(cfg.Reference)
+	if err != nil {
+		return 3, err.Error()
+	}
 	var failed, invalid, interrupted bool
 	for rep := 1; rep <= cfg.Reps; rep++ {
 		if ctx.Err() != nil {
@@ -189,6 +199,8 @@ func budget(sessions, nSrc, nDest int, soft, hard uint64, portsOK bool, lo, hi i
 	if soft < need {
 		return 3, fmt.Sprintf("RLIMIT_NOFILE soft %d hard %d, need %d", soft, hard, need)
 	}
+	// An unreadable range is not treated as exceeded: the check needs both
+	// ends, and failing closed would reject every run on a host without them.
 	if portsOK {
 		per := maxPerPair(sessions, nSrc, nDest)
 		if per > hi-lo+1 {
@@ -228,15 +240,18 @@ func levelList(cfg Config) []int {
 	return append(out, cfg.Target)
 }
 
-func loadRef(path string) (map[results.RefKey]results.SummaryRow, bool) {
+func loadRef(path string) (map[results.RefKey]results.SummaryRow, bool, error) {
 	if path == "" {
-		return nil, false
+		return nil, false, nil
 	}
 	ref, err := results.ReadReference(path)
 	if err != nil {
-		return map[results.RefKey]results.SummaryRow{}, true
+		if os.IsNotExist(err) {
+			return map[results.RefKey]results.SummaryRow{}, true, nil
+		}
+		return nil, false, err
 	}
-	return ref, true
+	return ref, true, nil
 }
 
 func toParams(cfg Config) results.Params {
@@ -307,6 +322,7 @@ func runPoint(ctx context.Context, cfg Config, w *results.Writer, id string, rep
 
 	tickStop := make(chan struct{})
 	tickDone := make(chan struct{})
+	var seriesErr error
 	go func() {
 		defer close(tickDone)
 		ticker := time.NewTicker(time.Second)
@@ -318,7 +334,10 @@ func runPoint(ctx context.Context, cfg Config, w *results.Writer, id string, rep
 				return
 			case <-ticker.C:
 				sec++
-				_ = writeSecond(w, id, rep, proxied, point, sec, &st, m, cpu)
+				if err := writeSecond(w, id, rep, proxied, point, sec, &st, m, cpu); err != nil {
+					seriesErr = err
+					return
+				}
 			}
 		}
 	}()
@@ -339,10 +358,10 @@ func runPoint(ctx context.Context, cfg Config, w *results.Writer, id string, rep
 		}
 		wg.Add(1)
 		handshakes.Add(1)
-		go func(i int, phase time.Duration, dst socks5c.Dest, local *net.TCPAddr) {
+		go func(i int, when time.Time, phase time.Duration, dst socks5c.Dest, local *net.TCPAddr) {
 			defer wg.Done()
-			runSession(pointCtx, cfg, &st, m, i, phase, dst, local, &handshakes)
-		}(i, phase, dst, local)
+			runSession(pointCtx, cfg, &st, m, i, when, phase, dst, local, &handshakes)
+		}(i, when, phase, dst, local)
 	}
 	// The hold starts once every open has a reply, so a slow handshake is
 	// measured instead of being cut off by the step timer.
@@ -352,6 +371,9 @@ func runPoint(ctx context.Context, cfg Config, w *results.Writer, id string, rep
 	wg.Wait()
 	close(tickStop)
 	<-tickDone
+	if seriesErr != nil {
+		return results.SummaryRow{}, seriesErr
+	}
 
 	elapsed := int(time.Since(start).Seconds())
 	if err := writeSecond(w, id, rep, proxied, point, elapsed, &st, m, cpu); err != nil {
@@ -378,7 +400,7 @@ func holdFor(ctx context.Context, cfg Config) {
 	}
 }
 
-func runSession(ctx context.Context, cfg Config, st *pointStats, m *metrics, id int, phase time.Duration, dst socks5c.Dest, local *net.TCPAddr, handshakes *sync.WaitGroup) {
+func runSession(ctx context.Context, cfg Config, st *pointStats, m *metrics, id int, scheduled time.Time, phase time.Duration, dst socks5c.Dest, local *net.TCPAddr, handshakes *sync.WaitGroup) {
 	var once sync.Once
 	doneHandshake := func() { once.Do(handshakes.Done) }
 	defer doneHandshake()
@@ -386,7 +408,7 @@ func runSession(ctx context.Context, cfg Config, st *pointStats, m *metrics, id 
 		Proxy: cfg.Proxy, User: cfg.User, Pass: cfg.Pass, Timeout: dialTimeout(cfg),
 		LocalAddr: local, ExpectCap: cfg.ExpectCap != nil,
 	}
-	c, res := socks5c.Dial(ctx, sc, dst, time.Now())
+	c, res := socks5c.Dial(ctx, sc, dst, scheduled)
 	recordHandshake(m, res)
 	if errors.Is(res.Err, syscall.EMFILE) || errors.Is(res.Err, syscall.ENFILE) {
 		st.emfile.Store(true)
@@ -555,7 +577,8 @@ func finishPoint(w *results.Writer, cfg Config, id string, rep, n, issued int, s
 	}
 	row.Pass, row.Valid, row.Notes = judge(cfg, row,
 		nsAt(hand, 99), nsAt(echo, 99), nsAt(lag, 99), lag.Count() > 0,
-		refChecked, refOK, st.addrExhausted.Load(), st.emfile.Load())
+		refChecked, refOK, st.addrExhausted.Load(), st.emfile.Load(),
+		hand.Count() > 0, echo.Count() > 0)
 	return row, nil
 }
 
@@ -564,7 +587,7 @@ func drain(r *hdr.Recorder) *hdr.Histogram {
 	return r.Window()
 }
 
-func judge(cfg Config, row results.SummaryRow, handP99, echoP99, lagP99 time.Duration, haveLag, refChecked, refOK, addrExhausted, emfile bool) (pass, valid bool, notes string) {
+func judge(cfg Config, row results.SummaryRow, handP99, echoP99, lagP99 time.Duration, haveLag, refChecked, refOK, addrExhausted, emfile, haveHand, haveEcho bool) (pass, valid bool, notes string) {
 	if emfile {
 		return false, false, "gen-emfile"
 	}
@@ -583,7 +606,13 @@ func judge(cfg Config, row results.SummaryRow, handP99, echoP99, lagP99 time.Dur
 		p1 = p1 && row.Rejected == 0
 	}
 	p5 := handP99 <= cfg.HandshakeP99
+	if cfg.Proxy != "" && row.Established > 0 && !haveHand {
+		p5 = false
+	}
 	p6 := echoP99 <= cfg.EchoP99
+	if row.Established > 0 && !haveEcho {
+		p6 = false
+	}
 	pass = p1 && row.PayloadMismatch == 0 && row.ClosedUnexpected == 0 && p5 && p6
 	cause := "unknown"
 	if addrExhausted {

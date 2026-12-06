@@ -264,9 +264,12 @@ func (w *Writer) StubREADME(id string) error {
 		}
 		return err
 	}
-	defer f.Close()
 	_, err = io.WriteString(f, "run "+id+"\n")
-	return err
+	cerr := f.Close()
+	if err != nil {
+		return err
+	}
+	return cerr
 }
 
 // Summary appends one point.
@@ -298,8 +301,12 @@ func (w *Writer) Hist(point string, rep int, metric string, h *hdr.Histogram) er
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return h.WriteHgrm(f, 1)
+	werr := h.WriteHgrm(f, 1)
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
 }
 
 // ReadReference returns proxied=false rows keyed by the point identity.
@@ -327,16 +334,32 @@ func ReadReference(path string) (map[RefKey]SummaryRow, error) {
 		if field(rec, col, "proxied") != "false" {
 			continue
 		}
+		payload, err := strconv.Atoi(field(rec, col, "payload"))
+		if err != nil {
+			return nil, fmt.Errorf("results: payload: %w", err)
+		}
+		sessions, err := strconv.Atoi(field(rec, col, "sessions_target"))
+		if err != nil {
+			return nil, fmt.Errorf("results: sessions_target: %w", err)
+		}
+		rep, err := strconv.Atoi(field(rec, col, "rep"))
+		if err != nil {
+			return nil, fmt.Errorf("results: rep: %w", err)
+		}
+		mismatch, err := parseU(field(rec, col, "payload_mismatch"))
+		if err != nil {
+			return nil, fmt.Errorf("results: payload_mismatch: %w", err)
+		}
 		row := SummaryRow{
 			Test:            field(rec, col, "test"),
 			Variant:         field(rec, col, "variant"),
 			Workload:        field(rec, col, "workload"),
-			Payload:         atoi(field(rec, col, "payload")),
-			SessionsTarget:  atoi(field(rec, col, "sessions_target")),
-			Rep:             atoi(field(rec, col, "rep")),
+			Payload:         payload,
+			SessionsTarget:  sessions,
+			Rep:             rep,
 			Pass:            field(rec, col, "pass") == "true",
 			Valid:           field(rec, col, "valid") == "true",
-			PayloadMismatch: parseU(field(rec, col, "payload_mismatch")),
+			PayloadMismatch: mismatch,
 		}
 		out[RefKey{row.Test, row.Variant, row.Workload, row.Payload, row.SessionsTarget, row.Rep}] = row
 	}
@@ -351,12 +374,9 @@ func field(rec []string, col map[string]int, name string) string {
 	return rec[i]
 }
 
-func atoi(s string) int {
-	n, _ := strconv.Atoi(s)
-	return n
-}
-
-func parseU(s string) uint64 {
-	n, _ := strconv.ParseUint(s, 10, 64)
-	return n
+func parseU(s string) (uint64, error) {
+	if s == "" {
+		return 0, nil
+	}
+	return strconv.ParseUint(s, 10, 64)
 }

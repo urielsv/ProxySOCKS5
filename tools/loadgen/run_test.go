@@ -100,7 +100,7 @@ func TestHoldExpectCap(t *testing.T) {
 	opt := socksOpt{user: "alice", pass: "s3cret-value", payload: 64, cap: 50}
 	ln := listenSOCKS(t, opt)
 	dir := t.TempDir()
-	extra := []string{"-target", "60", "-step", "60", "-open-rate", "200", "-step-hold", "80ms", "-interval", "1s", "-expect-cap", "50"}
+	extra := []string{"-target", "60", "-step", "60", "-open-rate", "200", "-step-hold", "100ms", "-interval", "20ms", "-expect-cap", "50"}
 	_, stderr, code := runHold(t, dir, ln.Addr().String(), false, extra)
 	if code != 0 {
 		t.Fatalf("with cap code %d stderr %s", code, stderr)
@@ -112,7 +112,7 @@ func TestHoldExpectCap(t *testing.T) {
 
 	ln2 := listenSOCKS(t, opt)
 	dir2 := t.TempDir()
-	extra = []string{"-target", "60", "-step", "60", "-open-rate", "200", "-step-hold", "80ms", "-interval", "1s"}
+	extra = []string{"-target", "60", "-step", "60", "-open-rate", "200", "-step-hold", "100ms", "-interval", "20ms"}
 	_, stderr, code = runHold(t, dir2, ln2.Addr().String(), false, extra)
 	if code != 1 {
 		t.Fatalf("without cap code %d stderr %s", code, stderr)
@@ -164,7 +164,7 @@ func TestHoldContinueStopsOnFailure(t *testing.T) {
 	ln := listenSOCKS(t, socksOpt{user: "alice", pass: "s3cret-value", payload: 64, cap: 2})
 	dir := t.TempDir()
 	_, stderr, code := runHold(t, dir, ln.Addr().String(), false, []string{
-		"-target", "2", "-step", "2", "-open-rate", "50", "-step-hold", "80ms", "-interval", "1s", "-continue",
+		"-target", "2", "-step", "2", "-open-rate", "50", "-step-hold", "80ms", "-interval", "20ms", "-continue",
 	})
 	if code != 1 {
 		t.Fatalf("code %d stderr %s", code, stderr)
