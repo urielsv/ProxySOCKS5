@@ -1,0 +1,697 @@
+// Package hold is the open-model session ramp: open i at start + i/rate,
+// keep each session echoing until the step ends, then finish with a FIN.
+package hold
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand"
+	"net"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/urielsv/ProxySOCKS5/tools/internal/hdr"
+	"github.com/urielsv/ProxySOCKS5/tools/internal/hostinfo"
+	"github.com/urielsv/ProxySOCKS5/tools/internal/payload"
+	"github.com/urielsv/ProxySOCKS5/tools/internal/results"
+	"github.com/urielsv/ProxySOCKS5/tools/internal/sched"
+	"github.com/urielsv/ProxySOCKS5/tools/internal/socks5c"
+)
+
+// Config is one hold run. ExpectCap nil means every session must succeed.
+// Duration 0 runs the step ramp; a positive duration is a single level;
+// a negative duration holds that level until ctx ends.
+type Config struct {
+	Proxy        string
+	Dests        []socks5c.Dest
+	Srcs         []*net.TCPAddr
+	User         string
+	Pass         string
+	Target       int
+	Step         int
+	OpenRate     float64
+	StepHold     time.Duration
+	Duration     time.Duration
+	Continue     bool
+	ExpectCap    *int
+	Payload      int
+	Interval     time.Duration
+	Reps         int
+	Rest         time.Duration
+	Seed         int64
+	Test         string
+	Variant      string
+	Out          string
+	Commit       string
+	Reference    string
+	HandshakeP99 time.Duration
+	EchoP99      time.Duration
+	LagP99       time.Duration
+	CoreMax      float64
+	RefRatio     float64
+	DialTimeout  time.Duration
+}
+
+// Run writes the run directory and returns the process exit code.
+func Run(ctx context.Context, cfg Config) (int, string) {
+	if msg := validate(cfg); msg != "" {
+		return 3, msg
+	}
+	if code, msg := checkBudget(cfg.Target, len(cfg.Srcs), len(cfg.Dests)); code != 0 {
+		return code, msg
+	}
+	if cfg.Commit == "" {
+		cfg.Commit = shortCommit()
+	}
+	if cfg.Test == "" {
+		cfg.Test = "hold"
+	}
+	if cfg.CoreMax == 0 {
+		cfg.CoreMax = 80
+	}
+	if cfg.RefRatio == 0 {
+		cfg.RefRatio = 1.5
+	}
+	id := results.RunID(time.Now(), cfg.Test, cfg.Commit)
+	w, err := results.Open(cfg.Out)
+	if err != nil {
+		return 3, err.Error()
+	}
+	defer w.Close()
+	if err := w.Params(toParams(cfg)); err != nil {
+		return 3, err.Error()
+	}
+	if err := w.StubREADME(id); err != nil {
+		return 3, err.Error()
+	}
+	ref, refChecked := loadRef(cfg.Reference)
+	var failed, invalid, interrupted bool
+	for rep := 1; rep <= cfg.Reps; rep++ {
+		if ctx.Err() != nil {
+			interrupted = true
+			break
+		}
+		levels := levelList(cfg)
+		var seq []int
+		seq = append(seq, levels...)
+		var n int
+		for len(seq) > 0 {
+			if ctx.Err() != nil {
+				interrupted = true
+				break
+			}
+			n, seq = seq[0], seq[1:]
+			row, err := runPoint(ctx, cfg, w, id, rep, n, ref, refChecked)
+			if err != nil {
+				return 3, err.Error()
+			}
+			if ctx.Err() != nil {
+				row.Notes = "interrupted"
+				row.Pass = false
+				row.Valid = false
+				interrupted = true
+			}
+			if err := w.Summary(row); err != nil {
+				return 3, err.Error()
+			}
+			if interrupted {
+				break
+			}
+			if !row.Pass {
+				failed = true
+				break
+			}
+			if !row.Valid {
+				invalid = true
+			}
+			if len(seq) == 0 && cfg.Continue && cfg.Duration == 0 {
+				seq = append(seq, n+cfg.Step)
+			}
+		}
+		if interrupted || failed {
+			break
+		}
+		if rep < cfg.Reps && cfg.Rest > 0 {
+			_, _ = sched.SleepUntil(ctx, time.Now().Add(cfg.Rest))
+		}
+	}
+	switch {
+	case interrupted:
+		return 2, ""
+	case failed:
+		return 1, ""
+	case invalid:
+		return 2, ""
+	default:
+		return 0, ""
+	}
+}
+
+func validate(cfg Config) string {
+	if cfg.Out == "" {
+		return "hold: -out is required"
+	}
+	if len(cfg.Dests) == 0 {
+		return "hold: -dest is required"
+	}
+	if cfg.Target < 1 || cfg.OpenRate <= 0 || cfg.Payload < payload.FrameMin || cfg.Interval <= 0 || cfg.Reps < 1 {
+		return "hold: target, open-rate, payload, interval and reps must be positive"
+	}
+	if cfg.Step < 1 {
+		return "hold: step must be positive"
+	}
+	if cfg.Duration == 0 && cfg.StepHold <= 0 {
+		return "hold: -step-hold must be positive"
+	}
+	if cfg.HandshakeP99 <= 0 || cfg.EchoP99 <= 0 || cfg.LagP99 <= 0 {
+		return "hold: thresholds must be positive"
+	}
+	return ""
+}
+
+func checkBudget(sessions, nSrc, nDest int) (int, string) {
+	soft, hard, err := hostinfo.RaiseNofile()
+	if err != nil {
+		return 3, err.Error()
+	}
+	lo, hi, ok := hostinfo.EphemeralPorts()
+	return budget(sessions, nSrc, nDest, soft, hard, ok, lo, hi)
+}
+
+func budget(sessions, nSrc, nDest int, soft, hard uint64, portsOK bool, lo, hi int) (int, string) {
+	need := uint64(sessions + 64)
+	if soft < need {
+		return 3, fmt.Sprintf("RLIMIT_NOFILE soft %d hard %d, need %d", soft, hard, need)
+	}
+	if portsOK {
+		per := maxPerPair(sessions, nSrc, nDest)
+		if per > hi-lo+1 {
+			return 3, fmt.Sprintf("ephemeral ports %d-%d, sessions per pair %d", lo, hi, per)
+		}
+	}
+	return 0, ""
+}
+
+func maxPerPair(sessions, nSrc, nDest int) int {
+	if nSrc < 1 {
+		nSrc = 1
+	}
+	if nDest < 1 {
+		nDest = 1
+	}
+	counts := map[[2]int]int{}
+	max := 0
+	for i := 0; i < sessions; i++ {
+		k := [2]int{i % nSrc, i % nDest}
+		counts[k]++
+		if counts[k] > max {
+			max = counts[k]
+		}
+	}
+	return max
+}
+
+func levelList(cfg Config) []int {
+	if cfg.Duration != 0 {
+		return []int{cfg.Target}
+	}
+	var out []int
+	for n := cfg.Step; n < cfg.Target; n += cfg.Step {
+		out = append(out, n)
+	}
+	return append(out, cfg.Target)
+}
+
+func loadRef(path string) (map[results.RefKey]results.SummaryRow, bool) {
+	if path == "" {
+		return nil, false
+	}
+	ref, err := results.ReadReference(path)
+	if err != nil {
+		return map[results.RefKey]results.SummaryRow{}, true
+	}
+	return ref, true
+}
+
+func toParams(cfg Config) results.Params {
+	var dests []string
+	for _, d := range cfg.Dests {
+		dests = append(dests, fmt.Sprintf("%s:%d", d.Host, d.Port))
+	}
+	var srcs []string
+	for _, s := range cfg.Srcs {
+		srcs = append(srcs, s.String())
+	}
+	dur := cfg.Duration.Seconds()
+	if cfg.Duration < 0 {
+		dur = -1
+	}
+	return results.Params{
+		Test: cfg.Test, Variant: cfg.Variant, Mode: "hold", Direct: cfg.Proxy == "",
+		Proxy: cfg.Proxy, Dest: dests, Src: srcs, Target: cfg.Target, Step: cfg.Step,
+		OpenRate: cfg.OpenRate, StepHoldSeconds: cfg.StepHold.Seconds(), Continue: cfg.Continue,
+		ExpectCap: cfg.ExpectCap, Payload: cfg.Payload, IntervalSeconds: cfg.Interval.Seconds(),
+		DurationSeconds: dur, Reps: cfg.Reps, Seed: cfg.Seed,
+		HandshakeP99ms: cfg.HandshakeP99.Milliseconds(), EchoP99ms: cfg.EchoP99.Milliseconds(),
+		LagP99ms: cfg.LagP99.Milliseconds(), CoreMax: cfg.CoreMax, RefRatio: cfg.RefRatio,
+	}
+}
+
+type pointStats struct {
+	established, rejected                        atomic.Uint64
+	failConnect, failMethod, failAuth, failOther atomic.Uint64
+	failReply                                    [8]atomic.Uint64
+	closed, mismatch                             atomic.Uint64
+	bytesDown, bytesUp                           atomic.Uint64
+	addrExhausted, emfile                        atomic.Bool
+}
+
+func (s *pointStats) fails() uint64 {
+	n := s.failConnect.Load() + s.failMethod.Load() + s.failAuth.Load() + s.failOther.Load()
+	for i := range s.failReply {
+		n += s.failReply[i].Load()
+	}
+	return n
+}
+
+type metrics struct {
+	tcp, method, auth, request, handshake, latency, lag *hdr.Recorder
+}
+
+func newMetrics() *metrics {
+	return &metrics{
+		tcp: hdr.NewRecorder(), method: hdr.NewRecorder(), auth: hdr.NewRecorder(),
+		request: hdr.NewRecorder(), handshake: hdr.NewRecorder(),
+		latency: hdr.NewRecorder(), lag: hdr.NewRecorder(),
+	}
+}
+
+func runPoint(ctx context.Context, cfg Config, w *results.Writer, id string, rep, n int, ref map[results.RefKey]results.SummaryRow, refChecked bool) (results.SummaryRow, error) {
+	pointCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var st pointStats
+	m := newMetrics()
+	cpu := hostinfo.NewCPUSampler("")
+	var issued atomic.Int64
+	var wg, handshakes sync.WaitGroup
+	start := time.Now()
+	rng := rand.New(rand.NewSource(cfg.Seed + int64(rep)*1_000_003 + int64(n)))
+	point := fmt.Sprintf("%d", n)
+	proxied := cfg.Proxy != ""
+
+	tickStop := make(chan struct{})
+	tickDone := make(chan struct{})
+	go func() {
+		defer close(tickDone)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		sec := 0
+		for {
+			select {
+			case <-tickStop:
+				return
+			case <-ticker.C:
+				sec++
+				_ = writeSecond(w, id, rep, proxied, point, sec, &st, m, cpu)
+			}
+		}
+	}()
+
+	for i := 0; i < n; i++ {
+		when := start.Add(time.Duration(float64(time.Second) * float64(i) / cfg.OpenRate))
+		lag, ok := sched.SleepUntil(pointCtx, when)
+		if !ok {
+			break
+		}
+		m.lag.Record(int64(lag))
+		issued.Add(1)
+		phase := time.Duration(rng.Int63n(int64(cfg.Interval)))
+		dst := cfg.Dests[i%len(cfg.Dests)]
+		var local *net.TCPAddr
+		if len(cfg.Srcs) > 0 {
+			local = cfg.Srcs[i%len(cfg.Srcs)]
+		}
+		wg.Add(1)
+		handshakes.Add(1)
+		go func(i int, phase time.Duration, dst socks5c.Dest, local *net.TCPAddr) {
+			defer wg.Done()
+			runSession(pointCtx, cfg, &st, m, i, phase, dst, local, &handshakes)
+		}(i, phase, dst, local)
+	}
+	// The hold starts once every open has a reply, so a slow handshake is
+	// measured instead of being cut off by the step timer.
+	handshakes.Wait()
+	holdFor(pointCtx, cfg)
+	cancel()
+	wg.Wait()
+	close(tickStop)
+	<-tickDone
+
+	elapsed := int(time.Since(start).Seconds())
+	if err := writeSecond(w, id, rep, proxied, point, elapsed, &st, m, cpu); err != nil {
+		return results.SummaryRow{}, err
+	}
+	row, err := finishPoint(w, cfg, id, rep, n, int(issued.Load()), &st, m, ref, refChecked)
+	return row, err
+}
+
+func holdFor(ctx context.Context, cfg Config) {
+	if cfg.Duration < 0 {
+		<-ctx.Done()
+		return
+	}
+	hold := cfg.StepHold
+	if cfg.Duration > 0 {
+		hold = cfg.Duration
+	}
+	timer := time.NewTimer(hold)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+func runSession(ctx context.Context, cfg Config, st *pointStats, m *metrics, id int, phase time.Duration, dst socks5c.Dest, local *net.TCPAddr, handshakes *sync.WaitGroup) {
+	var once sync.Once
+	doneHandshake := func() { once.Do(handshakes.Done) }
+	defer doneHandshake()
+	sc := &socks5c.Config{
+		Proxy: cfg.Proxy, User: cfg.User, Pass: cfg.Pass, Timeout: dialTimeout(cfg),
+		LocalAddr: local, ExpectCap: cfg.ExpectCap != nil,
+	}
+	c, res := socks5c.Dial(ctx, sc, dst, time.Now())
+	recordHandshake(m, res)
+	if errors.Is(res.Err, syscall.EMFILE) || errors.Is(res.Err, syscall.ENFILE) {
+		st.emfile.Store(true)
+		st.failOther.Add(1)
+		return
+	}
+	if errors.Is(res.Err, syscall.EADDRNOTAVAIL) {
+		st.addrExhausted.Store(true)
+	}
+	switch res.Outcome {
+	case socks5c.OK:
+		if c == nil {
+			st.failOther.Add(1)
+			return
+		}
+		st.established.Add(1)
+		doneHandshake()
+	case socks5c.RejectedByCap:
+		st.rejected.Add(1)
+		return
+	case socks5c.FailConnect:
+		st.failConnect.Add(1)
+		return
+	case socks5c.FailMethod:
+		st.failMethod.Add(1)
+		return
+	case socks5c.FailAuth:
+		st.failAuth.Add(1)
+		return
+	case socks5c.FailReply:
+		if res.Reply >= 1 && res.Reply <= 8 {
+			st.failReply[res.Reply-1].Add(1)
+		} else {
+			st.failOther.Add(1)
+		}
+		return
+	default:
+		st.failOther.Add(1)
+		return
+	}
+	defer c.Close()
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		<-sctx.Done()
+		if ctx.Err() != nil {
+			if tc, ok := c.(*net.TCPConn); ok {
+				_ = tc.CloseWrite()
+				return
+			}
+		}
+		_ = c.Close()
+	}()
+	var writers sync.WaitGroup
+	writers.Add(1)
+	go func() {
+		defer writers.Done()
+		writeHeartbeats(sctx, c, cfg, st, m, uint32(id), phase)
+	}()
+	readHeartbeats(sctx, c, cfg, st, m, uint32(id))
+	cancel()
+	writers.Wait()
+}
+
+func writeHeartbeats(ctx context.Context, c net.Conn, cfg Config, st *pointStats, m *metrics, id uint32, phase time.Duration) {
+	s := sched.Schedule{Start: time.Now(), Phase: phase, Interval: cfg.Interval}
+	buf := make([]byte, cfg.Payload)
+	for k := int64(0); ; k++ {
+		lag, ok := sched.SleepUntil(ctx, s.At(k))
+		if !ok {
+			return
+		}
+		m.lag.Record(int64(lag))
+		payload.Encode(buf, id, uint64(k), s.At(k))
+		if err := writeFull(c, buf); err != nil {
+			return
+		}
+		st.bytesUp.Add(uint64(len(buf)))
+	}
+}
+
+func readHeartbeats(ctx context.Context, c net.Conn, cfg Config, st *pointStats, m *metrics, id uint32) {
+	buf := make([]byte, cfg.Payload)
+	for seq := uint64(0); ; seq++ {
+		if _, err := io.ReadFull(c, buf); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			st.closed.Add(1)
+			return
+		}
+		st.bytesDown.Add(uint64(len(buf)))
+		when, ok := payload.Verify(buf, id, seq)
+		if !ok {
+			st.mismatch.Add(1)
+			return
+		}
+		m.latency.Record(time.Since(when).Nanoseconds())
+	}
+}
+
+func recordHandshake(m *metrics, res socks5c.Result) {
+	t := res.T
+	recordSpan(m.tcp, t.Scheduled, t.Connected)
+	recordSpan(m.method, t.Connected, t.Method)
+	recordSpan(m.auth, t.Method, t.Auth)
+	from := t.Auth
+	if from.IsZero() {
+		from = t.Method
+	}
+	recordSpan(m.request, from, t.Reply)
+	recordSpan(m.handshake, t.Scheduled, t.Reply)
+}
+
+func recordSpan(r *hdr.Recorder, from, to time.Time) {
+	if from.IsZero() || to.IsZero() {
+		return
+	}
+	d := to.Sub(from)
+	if d < 0 {
+		d = 0
+	}
+	r.Record(int64(d))
+}
+
+func finishPoint(w *results.Writer, cfg Config, id string, rep, n, issued int, st *pointStats, m *metrics, ref map[results.RefKey]results.SummaryRow, refChecked bool) (results.SummaryRow, error) {
+	hand := drain(m.handshake)
+	echo := m.latency.Window()
+	lag := m.lag.Window()
+	for _, item := range []struct {
+		name string
+		h    *hdr.Histogram
+	}{
+		{"tcp_connect", drain(m.tcp)},
+		{"method", drain(m.method)},
+		{"auth", drain(m.auth)},
+		{"request", drain(m.request)},
+		{"handshake", hand},
+		{"latency", echo},
+		{"schedule_lag", lag},
+	} {
+		if err := w.Hist(fmt.Sprintf("%d", n), rep, item.name, item.h); err != nil {
+			return results.SummaryRow{}, err
+		}
+	}
+	row := results.SummaryRow{
+		RunID: id, Point: fmt.Sprintf("%d", n), Rep: rep, Proxied: cfg.Proxy != "",
+		Test: cfg.Test, Variant: cfg.Variant, Workload: "hold", Payload: cfg.Payload,
+		SessionsTarget: n, Scheduled: uint64(issued),
+		Established: st.established.Load(), Rejected: st.rejected.Load(),
+		FailConnect: st.failConnect.Load(), FailMethod: st.failMethod.Load(),
+		FailAuth: st.failAuth.Load(), FailOther: st.failOther.Load(),
+		ClosedUnexpected: st.closed.Load(), PayloadMismatch: st.mismatch.Load(),
+		HandshakeP50: usAt(hand, 50), HandshakeP99: usAt(hand, 99), HandshakeMax: usMax(hand),
+		EchoP50: usAt(echo, 50), EchoP99: usAt(echo, 99), EchoMax: usMax(echo),
+		LagP99: usAt(lag, 99),
+	}
+	for i := range row.FailReply {
+		row.FailReply[i] = st.failReply[i].Load()
+	}
+	refOK := false
+	if refChecked {
+		key := results.RefKey{Test: cfg.Test, Variant: cfg.Variant, Workload: "hold", Payload: cfg.Payload, SessionsTarget: n, Rep: rep}
+		got, ok := ref[key]
+		refOK = ok && got.Pass
+	}
+	row.Pass, row.Valid, row.Notes = judge(cfg, row,
+		nsAt(hand, 99), nsAt(echo, 99), nsAt(lag, 99), lag.Count() > 0,
+		refChecked, refOK, st.addrExhausted.Load(), st.emfile.Load())
+	return row, nil
+}
+
+func drain(r *hdr.Recorder) *hdr.Histogram {
+	r.Rotate()
+	return r.Window()
+}
+
+func judge(cfg Config, row results.SummaryRow, handP99, echoP99, lagP99 time.Duration, haveLag, refChecked, refOK, addrExhausted, emfile bool) (pass, valid bool, notes string) {
+	if emfile {
+		return false, false, "gen-emfile"
+	}
+	fails := row.FailConnect + row.FailMethod + row.FailAuth + row.FailOther
+	for _, n := range row.FailReply {
+		fails += n
+	}
+	var wantRej uint64
+	if cfg.ExpectCap != nil && row.Scheduled > uint64(*cfg.ExpectCap) {
+		wantRej = row.Scheduled - uint64(*cfg.ExpectCap)
+	}
+	p1 := fails == 0 && row.Established+row.Rejected == row.Scheduled
+	if cfg.ExpectCap != nil {
+		p1 = p1 && row.Rejected == wantRej
+	} else {
+		p1 = p1 && row.Rejected == 0
+	}
+	p5 := handP99 <= cfg.HandshakeP99
+	p6 := echoP99 <= cfg.EchoP99
+	pass = p1 && row.PayloadMismatch == 0 && row.ClosedUnexpected == 0 && p5 && p6
+	cause := "unknown"
+	if addrExhausted {
+		cause = "ephemeral-ports"
+	}
+	switch {
+	case !p1:
+		notes = "P1 " + cause
+	case row.PayloadMismatch != 0:
+		notes = "P3 " + cause
+	case row.ClosedUnexpected != 0:
+		notes = "P4 " + cause
+	case !p5:
+		notes = "P5 " + cause
+	case !p6:
+		notes = "P6 " + cause
+	}
+	valid = true
+	if haveLag && lagP99 > cfg.LagP99 {
+		valid = false
+		if notes == "" {
+			notes = "P7"
+		}
+	}
+	if refChecked && !refOK {
+		valid = false
+		if notes == "" {
+			notes = "no-reference"
+		}
+	}
+	return pass, valid, notes
+}
+
+func writeSecond(w *results.Writer, id string, rep int, proxied bool, point string, sec int, st *pointStats, m *metrics, cpu *hostinfo.CPUSampler) error {
+	lat := m.latency.Rotate()
+	lag := m.lag.Rotate()
+	return w.Second(results.SeriesRow{
+		RunID: id, Point: point, Rep: rep, Proxied: proxied, TSec: sec,
+		Established: st.established.Load(),
+		Opens:       st.established.Load() + st.rejected.Load() + st.fails(),
+		Failures:    st.fails(),
+		BytesDown:   st.bytesDown.Load(), BytesUp: st.bytesUp.Load(),
+		LatencyP50: usAt(lat, 50), LatencyP99: usAt(lat, 99), LagP99: usAt(lag, 99),
+		GenCore: cpu.MaxBusyPct(), GenCoreOK: true,
+	})
+}
+
+func usAt(h *hdr.Histogram, p float64) uint64 {
+	v := nsAt(h, p)
+	if v <= 0 {
+		return 0
+	}
+	return uint64(v) / 1000
+}
+
+func usMax(h *hdr.Histogram) uint64 {
+	if h == nil || h.Count() == 0 {
+		return 0
+	}
+	v := h.Max()
+	if v <= 0 {
+		return 0
+	}
+	return uint64(v) / 1000
+}
+
+func nsAt(h *hdr.Histogram, p float64) time.Duration {
+	if h == nil || h.Count() == 0 {
+		return 0
+	}
+	v := h.ValueAtPercentile(p)
+	if v <= 0 {
+		return 0
+	}
+	return time.Duration(v)
+}
+
+func dialTimeout(cfg Config) time.Duration {
+	if cfg.DialTimeout > 0 {
+		return cfg.DialTimeout
+	}
+	return 15 * time.Second
+}
+
+func shortCommit() string {
+	out, err := exec.Command("git", "rev-parse", "--short=7", "HEAD").Output()
+	if err != nil {
+		return "unknown"
+	}
+	s := strings.TrimSpace(string(out))
+	if s == "" {
+		return "unknown"
+	}
+	return s
+}
+
+func writeFull(c net.Conn, p []byte) error {
+	for len(p) > 0 {
+		n, err := c.Write(p)
+		if n > 0 {
+			p = p[n:]
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}
