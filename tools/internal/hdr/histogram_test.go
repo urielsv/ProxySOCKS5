@@ -14,15 +14,15 @@ import (
 
 func TestPercentilesWithinPointOnePercent(t *testing.T) {
 	const n = 1_000_000
-	h := New(int64(time.Microsecond), int64(time.Hour), 3)
+	h := newTestHist()
 	dists := []struct {
 		name string
 		gen  func(r *rand.Rand) int64
 	}{
-		{"uniform", func(r *rand.Rand) int64 { return 2_000_000 + r.Int63n(1_000_000_000) }},
+		{"uniform", func(r *rand.Rand) int64 { return 1_000 + r.Int63n(1_000_000_000) }},
 		{"loguniform", func(r *rand.Rand) int64 {
 			u := r.Float64()
-			return int64(math.Exp(math.Log(2e6) + u*math.Log(1e9/2e6)))
+			return int64(math.Exp(math.Log(1e3) + u*math.Log(1e9/1e3)))
 		}},
 		{"bimodal", func(r *rand.Rand) int64 {
 			if r.Intn(2) == 0 {
@@ -59,25 +59,38 @@ func TestPercentilesWithinPointOnePercent(t *testing.T) {
 
 func TestClampUpdatesMaxAndTopBucket(t *testing.T) {
 	highest := int64(time.Hour)
-	h := New(int64(time.Microsecond), highest, 3)
+	clamped := newTestHist()
+	top := newTestHist()
 	raw := highest + 1_000_000_000
-	h.Record(raw)
-	if h.Count() != 1 {
-		t.Fatalf("count = %d", h.Count())
+	clamped.Record(raw)
+	top.Record(highest)
+	if clamped.Count() != 1 {
+		t.Fatalf("count = %d", clamped.Count())
 	}
-	if h.Max() != raw {
-		t.Fatalf("max = %d, want %d", h.Max(), raw)
+	if clamped.Max() != raw {
+		t.Fatalf("max = %d, want %d", clamped.Max(), raw)
 	}
-	if got := h.ValueAtPercentile(100); got > highest {
-		t.Fatalf("percentile %d above highest %d", got, highest)
+	if clamped.ValueAtPercentile(100) != top.ValueAtPercentile(100) {
+		t.Fatalf("clamped percentile %d, top bucket %d", clamped.ValueAtPercentile(100), top.ValueAtPercentile(100))
+	}
+}
+
+func TestOneMicrosecondHasThreeSignificantDigits(t *testing.T) {
+	r := NewRecorder()
+	for _, v := range []int64{1_000, 1_500, 10_000, 1_000_000, int64(time.Second), int64(time.Hour)} {
+		r.Record(v)
+		got := r.Rotate().ValueAtPercentile(100)
+		rel := math.Abs(float64(got-v)) / float64(v)
+		if rel > 0.001 {
+			t.Fatalf("value %d reported %d (%.3f%%)", v, got, rel*100)
+		}
 	}
 }
 
 func TestMergeEqualsRecordingBoth(t *testing.T) {
-	low, high := int64(time.Microsecond), int64(time.Hour)
-	a := New(low, high, 3)
-	b := New(low, high, 3)
-	both := New(low, high, 3)
+	a := newTestHist()
+	b := newTestHist()
+	both := newTestHist()
 	rng := rand.New(rand.NewSource(7))
 	for i := 0; i < 10000; i++ {
 		v := 2_000_000 + rng.Int63n(50_000_000)
@@ -100,7 +113,7 @@ func TestMergeEqualsRecordingBoth(t *testing.T) {
 }
 
 func TestConcurrentRecordCount(t *testing.T) {
-	h := New(int64(time.Microsecond), int64(time.Hour), 3)
+	h := newTestHist()
 	const goroutines = 64
 	const each = 1000
 	var wg sync.WaitGroup
@@ -120,7 +133,7 @@ func TestConcurrentRecordCount(t *testing.T) {
 }
 
 func TestHgrmRoundTrip(t *testing.T) {
-	h := New(int64(time.Microsecond), int64(time.Hour), 3)
+	h := newTestHist()
 	rng := rand.New(rand.NewSource(3))
 	for i := 0; i < 10000; i++ {
 		h.Record(2_000_000 + rng.Int63n(20_000_000))
@@ -130,7 +143,7 @@ func TestHgrmRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsed := parseHgrm(t, buf.String())
-	for _, p := range []float64{50, 90, 99, 100} {
+	for _, p := range []float64{50, 90, 99, 99.9, 100} {
 		got := h.ValueAtPercentile(p)
 		fromFile := valueFromHgrm(parsed, p, h.Count())
 		if got != fromFile {
@@ -188,14 +201,13 @@ func TestRecorderConcurrentRotateKeepsCount(t *testing.T) {
 		}
 	}()
 	wg.Wait()
-	last := r.Rotate()
-	got := r.Window().Count()
-	// last was merged by the final Rotate, so the window holds everything.
-	_ = last
-	if got != goroutines*each {
+	r.Rotate()
+	if got := r.Window().Count(); got != goroutines*each {
 		t.Fatalf("window = %d, want %d", got, goroutines*each)
 	}
 }
+
+func newTestHist() *Histogram { return New(1, int64(time.Hour), 3) }
 
 func exactPercentile(sorted []int64, p float64) int64 {
 	n := len(sorted)

@@ -40,17 +40,16 @@ func New(lowest, highest int64, sigFigs int) *Histogram {
 	largest := int64(2 * math.Pow10(sigFigs))
 	subBucketCountMag := ceilLog2(uint64(largest))
 	halfMag := subBucketCountMag - 1
-	if halfMag < 0 {
-		halfMag = 0
-	}
 	unitMag := floorLog2(uint64(lowest))
 	subBucketCount := 1 << (halfMag + 1)
 	half := subBucketCount / 2
 	mask := uint64(subBucketCount-1) << unitMag
 
+	// Half of each bucket overlaps the previous one, so the array is
+	// (buckets+1) * (subBucketCount/2), not subBucketCount per bucket.
 	smallest := int64(subBucketCount) << unitMag
 	buckets := 1
-	for smallest < highest {
+	for smallest <= highest {
 		if smallest > math.MaxInt64/2 {
 			buckets++
 			break
@@ -72,7 +71,7 @@ func New(lowest, highest int64, sigFigs int) *Histogram {
 }
 
 // Record adds v. Safe for concurrent callers. v > highest clamps into the top
-// bucket; Max still stores v.
+// bucket; Max still stores v. Negative values are ignored.
 func (h *Histogram) Record(v int64) {
 	if v < 0 {
 		return
@@ -80,12 +79,7 @@ func (h *Histogram) Record(v int64) {
 	idx := h.countsIndex(v)
 	atomic.AddUint64(&h.counts[idx], 1)
 	h.total.Add(1)
-	for {
-		cur := h.max.Load()
-		if v <= cur || h.max.CompareAndSwap(cur, v) {
-			return
-		}
-	}
+	raiseMax(&h.max, v)
 }
 
 // Merge adds o's counts into h. o is unchanged. The two histograms must share a layout.
@@ -100,13 +94,7 @@ func (h *Histogram) Merge(o *Histogram) {
 		}
 	}
 	h.total.Add(o.total.Load())
-	for {
-		om := o.max.Load()
-		hm := h.max.Load()
-		if om <= hm || h.max.CompareAndSwap(hm, om) {
-			return
-		}
-	}
+	raiseMax(&h.max, o.max.Load())
 }
 
 // Reset zeroes the histogram.
@@ -222,9 +210,6 @@ func (h *Histogram) countsIndex(value int64) int {
 	if value > h.highest {
 		value = h.highest
 	}
-	if value < 0 {
-		value = 0
-	}
 	bucket := h.bucketIndex(value)
 	var sub int
 	if bucket < 0 {
@@ -244,8 +229,8 @@ func (h *Histogram) countsIndex(value int64) int {
 }
 
 func (h *Histogram) bucketIndex(value int64) int {
-	pow2 := 64 - bits.LeadingZeros64(uint64(value)|h.subBucketMask)
-	return pow2 - h.unitMagnitude - (h.subBucketHalfCountMag + 1)
+	bitLen := 64 - bits.LeadingZeros64(uint64(value)|h.subBucketMask)
+	return bitLen - h.unitMagnitude - (h.subBucketHalfCountMag + 1)
 }
 
 func (h *Histogram) indexFor(bucket, sub int) int {
@@ -260,7 +245,23 @@ func (h *Histogram) valueAt(index int) int64 {
 		sub = index
 		bucket = 0
 	}
-	return int64(sub) << (bucket + h.unitMagnitude)
+	// Highest value that shares this bucket. One wider than the lowest, so a
+	// reported percentile sits within a bucket of every sample it stands for.
+	shift := bucket + h.unitMagnitude
+	low := int64(sub) << shift
+	if shift >= 62 {
+		return low
+	}
+	return low + (int64(1) << shift) - 1
+}
+
+func raiseMax(m *atomic.Int64, v int64) {
+	for {
+		cur := m.Load()
+		if v <= cur || m.CompareAndSwap(cur, v) {
+			return
+		}
+	}
 }
 
 func floorLog2(v uint64) int {
@@ -294,12 +295,11 @@ type Recorder struct {
 	sigFigs  int
 }
 
-// NewRecorder records nanoseconds from 1 µs to 1 h at 3 significant digits.
-// That is HdrHistogram's usual range: the unit is 1 µs, and 0.1 % relative
-// resolution holds once values are above the single-unit region (~1 ms).
+// NewRecorder records nanoseconds up to 1 h at 3 significant digits.
+// The unit is 1 ns: 0.1 % of 1 µs is 1 ns, so the guarantee holds from 1 µs.
 func NewRecorder() *Recorder {
 	const (
-		lowest  = int64(time.Microsecond)
+		lowest  = int64(1)
 		highest = int64(time.Hour)
 		sigs    = 3
 	)

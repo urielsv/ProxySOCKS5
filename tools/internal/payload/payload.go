@@ -17,7 +17,7 @@ var magic = [4]byte{'S', '5', 'P', '1'}
 // Bytes after the header are Pattern at offset seq.
 func Encode(buf []byte, session uint32, seq uint64, scheduled time.Time) {
 	if len(buf) < FrameMin {
-		return
+		panic("payload: buffer shorter than FrameMin")
 	}
 	copy(buf[:4], magic[:])
 	binary.BigEndian.PutUint32(buf[4:8], session)
@@ -38,7 +38,7 @@ func Verify(buf []byte, session uint32, seq uint64) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	for i, b := range buf[FrameMin:] {
-		if b != byte((seq+uint64(i))%251) {
+		if b != patternByte(seq, i) {
 			return time.Time{}, false
 		}
 	}
@@ -49,6 +49,10 @@ func Verify(buf []byte, session uint32, seq uint64) (time.Time, bool) {
 // Pattern fills dst with the source stream: byte i is (offset+i) mod 251.
 func Pattern(dst []byte, offset uint64) {
 	for i := range dst {
-		dst[i] = byte((offset + uint64(i)) % 251)
+		dst[i] = patternByte(offset, i)
 	}
+}
+
+func patternByte(offset uint64, i int) byte {
+	return byte((offset + uint64(i)) % 251)
 }
