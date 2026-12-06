@@ -1,0 +1,133 @@
+# One non-recursive build (ADR-0023). Only src/ and tests/ are searched,
+# so reference/ is never compiled, linked, linted or formatted (C-007).
+
+PROFILE  ?= release
+PROFILES := release debug asan tsan profile
+
+ifeq ($(filter $(PROFILE),$(PROFILES)),)
+$(error PROFILE must be one of: $(PROFILES))
+endif
+
+B       := build/$(PROFILE)
+UNAME_S := $(shell uname -s)
+
+CFLAGS_release := -O2
+CFLAGS_debug   := -O0 -g3
+CFLAGS_asan    := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+CFLAGS_tsan    := -O1 -g -fsanitize=thread
+CFLAGS_profile := -O2 -g -fno-omit-frame-pointer
+LDFLAGS_asan   := -fsanitize=address,undefined
+LDFLAGS_tsan   := -fsanitize=thread
+
+ifeq ($(UNAME_S),Linux)
+LSAN := 1
+else
+LSAN := 0
+endif
+
+# Recursive on purpose: CHECK_CFLAGS is appended only for test objects and
+# must not run pkg-config while `make all` is reading this file.
+ALL_CPPFLAGS = -D_POSIX_C_SOURCE=200809L -Isrc $(CPPFLAGS)
+ALL_CFLAGS   = -std=c11 -pedantic -Wall -Wextra -Werror $(CFLAGS_$(PROFILE)) $(CFLAGS)
+ALL_LDFLAGS  = $(LDFLAGS_$(PROFILE)) $(LDFLAGS)
+DEPFLAGS     := -MMD -MP
+
+ifeq ($(PROFILE),asan)
+export ASAN_OPTIONS = detect_leaks=$(LSAN):strict_string_checks=1:check_initialization_order=1
+export UBSAN_OPTIONS = print_stacktrace=1:halt_on_error=1
+endif
+ifeq ($(PROFILE),tsan)
+export TSAN_OPTIONS = halt_on_error=1:second_deadlock_stack=1
+endif
+
+CHECK_CFLAGS = $(patsubst -I%,-isystem %,$(shell pkg-config --cflags check)) -Itests
+CHECK_LIBS   = $(shell pkg-config --libs check)
+
+CORE_SRCS   := $(wildcard src/common/*.c src/core/*.c)
+SERVER_SRCS := $(wildcard src/server/*/*.c)
+CLIENT_SRCS := $(filter-out src/client/main.c,$(wildcard src/client/*.c))
+TEST_SRCS   := $(shell find tests -name '*_test.c' | sort)
+
+CORE_OBJS   := $(patsubst %.c,$(B)/%.o,$(CORE_SRCS))
+SERVER_OBJS := $(patsubst %.c,$(B)/%.o,$(SERVER_SRCS))
+CLIENT_OBJS := $(patsubst %.c,$(B)/%.o,$(CLIENT_SRCS))
+MAIN_OBJS   := $(B)/src/server/main.o $(B)/src/client/main.o
+TEST_OBJS   := $(patsubst %.c,$(B)/%.o,$(TEST_SRCS)) $(B)/tests/support/test_main.o
+PROG_OBJS   := $(CORE_OBJS) $(SERVER_OBJS) $(CLIENT_OBJS) $(MAIN_OBJS)
+
+CORE_A   := $(if $(CORE_SRCS),$(B)/libcore.a)
+SERVER_A := $(if $(SERVER_SRCS),$(B)/libserver.a)
+CLIENT_A := $(if $(CLIENT_SRCS),$(B)/libclient.a)
+
+TEST_BINS := $(patsubst tests/%.c,$(B)/tests/%,$(TEST_SRCS))
+
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+.PHONY: all hooks test clean check-dep release debug asan tsan profile FORCE
+
+all: hooks bin/socks5d bin/socks5ctl
+
+hooks:
+	sh tools/agents/ensure-git-hooks.sh
+
+release debug profile:
+	$(MAKE) PROFILE=$@ all
+
+asan tsan:
+	$(MAKE) PROFILE=$@ all test
+
+bin/socks5d bin/socks5ctl: bin/%: $(B)/bin/% FORCE | bin
+	@cmp -s $< $@ || cp $< $@
+
+FORCE:
+
+bin $(B) $(B)/bin:
+	mkdir -p $@
+
+$(B)/bin/socks5d: $(B)/src/server/main.o $(SERVER_A) $(CORE_A) | $(B)/bin
+	$(CC) $(ALL_LDFLAGS) -o $@ $(B)/src/server/main.o $(SERVER_A) $(CORE_A)
+
+$(B)/bin/socks5ctl: $(B)/src/client/main.o $(CLIENT_A) $(CORE_A) | $(B)/bin
+	$(CC) $(ALL_LDFLAGS) -o $@ $(B)/src/client/main.o $(CLIENT_A) $(CORE_A)
+
+ifneq ($(CORE_SRCS),)
+$(B)/libcore.a: $(CORE_OBJS) | $(B)
+	rm -f $@
+	$(AR) rcs $@ $(CORE_OBJS)
+endif
+
+ifneq ($(SERVER_SRCS),)
+$(B)/libserver.a: $(SERVER_OBJS) | $(B)
+	rm -f $@
+	$(AR) rcs $@ $(SERVER_OBJS)
+endif
+
+ifneq ($(CLIENT_SRCS),)
+$(B)/libclient.a: $(CLIENT_OBJS) | $(B)
+	rm -f $@
+	$(AR) rcs $@ $(CLIENT_OBJS)
+endif
+
+$(B)/%.o: %.c | $(B)
+	@mkdir -p $(@D)
+	$(CC) $(DEPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) $(if $(filter $(B)/tests/%,$@),$(CHECK_CFLAGS)) -c $< -o $@
+
+$(TEST_OBJS): | check-dep
+
+$(TEST_BINS): $(B)/tests/%: $(B)/tests/%.o $(B)/tests/support/test_main.o $(CORE_A) $(SERVER_A) $(CLIENT_A) | check-dep
+	@mkdir -p $(@D)
+	$(CC) $(ALL_LDFLAGS) -o $@ $< $(B)/tests/support/test_main.o $(CORE_A) $(SERVER_A) $(CLIENT_A) $(CHECK_LIBS)
+
+check-dep:
+	@pkg-config --exists check >/dev/null 2>&1 || { \
+		echo "check not found: apt install check libsubunit-dev pkg-config, or brew install check pkg-config"; \
+		exit 1; \
+	}
+
+test: $(TEST_BINS)
+	sh tools/test/run-unit.sh $(TEST_BINS)
+
+clean:
+	rm -rf build bin
+
+-include $(PROG_OBJS:.o=.d) $(TEST_OBJS:.o=.d)
