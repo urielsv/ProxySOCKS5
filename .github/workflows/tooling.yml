@@ -22,3 +22,24 @@ jobs:
           for l in .kiro/skills/* .claude/skills/*; do
             test -f "$l/SKILL.md" || { echo "broken skill link: $l"; exit 1; }
           done
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: gofmt, vet, test
+        working-directory: tools
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+      - name: Shell syntax of tool scripts
+        run: |
+          for d in tools/stress tools/lab tools/profile; do
+            if [ -d "$d" ]; then
+              find "$d" -name '*.sh' -exec sh -n {} \;
+            fi
+          done
