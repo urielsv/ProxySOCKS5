@@ -90,6 +90,13 @@ $(B)/bin/socks5d: $(B)/src/server/main.o $(SERVER_A) $(CORE_A) | $(B)/bin
 $(B)/bin/socks5ctl: $(B)/src/client/main.o $(CLIENT_A) $(CORE_A) | $(B)/bin
 	$(CC) $(ALL_LDFLAGS) -o $@ $(B)/src/client/main.o $(CLIENT_A) $(CORE_A)
 
+# One target per object directory, so `make -j` creates each directory once
+# instead of racing inside the compile recipes (criterion 12).
+OBJ_DIRS := $(sort $(patsubst %/,%,$(dir $(PROG_OBJS) $(TEST_OBJS))))
+
+$(OBJ_DIRS):
+	mkdir -p $@
+
 ifneq ($(CORE_SRCS),)
 $(B)/libcore.a: $(CORE_OBJS) | $(B)
 	rm -f $@
@@ -108,15 +115,18 @@ $(B)/libclient.a: $(CLIENT_OBJS) | $(B)
 	$(AR) rcs $@ $(CLIENT_OBJS)
 endif
 
-$(B)/%.o: %.c | $(B)
-	@mkdir -p $(@D)
-	$(CC) $(DEPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) $(if $(filter $(B)/tests/%,$@),$(CHECK_CFLAGS)) -c $< -o $@
+$(B)/%.o: %.c | $(OBJ_DIRS)
+	$(CC) $(DEPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) \
+		$(if $(filter $(B)/tests/%,$@),$(CHECK_CFLAGS)) -c $< -o $@
 
 $(TEST_OBJS): | check-dep
 
-$(TEST_BINS): $(B)/tests/%: $(B)/tests/%.o $(B)/tests/support/test_main.o $(CORE_A) $(SERVER_A) $(CLIENT_A) | check-dep
-	@mkdir -p $(@D)
-	$(CC) $(ALL_LDFLAGS) -o $@ $< $(B)/tests/support/test_main.o $(CORE_A) $(SERVER_A) $(CLIENT_A) $(CHECK_LIBS)
+# libcore.a is last: a single-pass linker does not rescan an earlier archive
+# for symbols first referenced by libserver.a or libclient.a.
+$(TEST_BINS): $(B)/tests/%: $(B)/tests/%.o $(B)/tests/support/test_main.o \
+		$(SERVER_A) $(CLIENT_A) $(CORE_A) | check-dep $(OBJ_DIRS)
+	$(CC) $(ALL_LDFLAGS) -o $@ $< $(B)/tests/support/test_main.o \
+		$(SERVER_A) $(CLIENT_A) $(CORE_A) $(CHECK_LIBS)
 
 check-dep:
 	@pkg-config --exists check >/dev/null 2>&1 || { \
