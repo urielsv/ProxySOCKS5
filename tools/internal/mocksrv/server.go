@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/urielsv/ProxySOCKS5/tools/internal/hostinfo"
+	"github.com/urielsv/ProxySOCKS5/tools/internal/payload"
 )
 
 const defaultBuf = 16384
@@ -273,7 +274,7 @@ func (s *serverState) source(conn net.Conn) {
 	start := time.Now()
 	var sent int
 	for {
-		fillPattern(buf, offset)
+		payload.Pattern(buf, offset)
 		if err := writeFull(conn, buf); err != nil {
 			return
 		}
@@ -367,14 +368,6 @@ func (s *serverState) stats(conn net.Conn) {
 	fmt.Fprintf(&b, "bytes_out %d\n", s.out.Load())
 	fmt.Fprintf(&b, "core_max_pct %.2f\n", s.cpu.MaxBusyPct())
 	_ = writeFull(conn, []byte(b.String()))
-}
-
-// fillPattern is the source stream: byte i is (offset+i) mod 251.
-// The load generator's payload package uses the same rule.
-func fillPattern(dst []byte, offset uint64) {
-	for i := range dst {
-		dst[i] = byte((offset + uint64(i)) % 251)
-	}
 }
 
 func writeFull(conn net.Conn, p []byte) error {
