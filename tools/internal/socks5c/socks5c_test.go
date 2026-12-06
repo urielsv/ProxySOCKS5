@@ -165,6 +165,56 @@ func TestHandshakeZeroBytes(t *testing.T) {
 	}
 }
 
+func TestHandshakeResetBeforeAnySelection(t *testing.T) {
+	for _, expect := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expectCap=%t", expect), func(t *testing.T) {
+			cli, srv := net.Pipe()
+			t.Cleanup(func() { _ = cli.Close(); _ = srv.Close() })
+			_ = srv.Close()
+			var res Result
+			Handshake(cli, &Config{User: "u", Pass: "p", Timeout: time.Second, ExpectCap: expect},
+				Dest{ATYP: 0x01, Host: "1.2.3.4", Port: 1}, &res)
+			want := FailConnect
+			if expect {
+				want = RejectedByCap
+			}
+			if res.Outcome != want {
+				t.Fatalf("outcome %s, want %s", res.Outcome, want)
+			}
+		})
+	}
+}
+
+func TestHandshakeAuthLossIsNotFailAuth(t *testing.T) {
+	cli := pipeServer(t, func(srv net.Conn) {
+		buf := make([]byte, 3)
+		_, _ = io.ReadFull(srv, buf)
+		_, _ = srv.Write([]byte{5, 2})
+		_, _, _ = readAuth(srv)
+		_ = srv.Close()
+	})
+	res := handshake(t, cli, "u", "p", Dest{ATYP: 0x01, Host: "1.2.3.4", Port: 1})
+	if res.Outcome != FailOther {
+		t.Fatalf("outcome %s, want fail_other", res.Outcome)
+	}
+}
+
+func TestReplyTimestampIncludesTheBoundAddress(t *testing.T) {
+	cli := pipeServer(t, func(srv net.Conn) {
+		_, _ = readClient(srv, "u", "p")
+		_, _ = srv.Write([]byte{5, 0, 0, 1})
+		time.Sleep(80 * time.Millisecond)
+		_, _ = srv.Write([]byte{1, 2, 3, 4, 0, 80})
+	})
+	res := handshake(t, cli, "u", "p", Dest{ATYP: 0x01, Host: "9.9.9.9", Port: 9})
+	if res.Outcome != OK {
+		t.Fatalf("outcome %s err %v", res.Outcome, res.Err)
+	}
+	if res.T.Reply.Sub(res.T.Method) < 50*time.Millisecond {
+		t.Fatalf("reply stamped before BND.ADDR: %s", res.T.Reply.Sub(res.T.Method))
+	}
+}
+
 func TestHandshakePartialSelectionIsFailConnect(t *testing.T) {
 	cli := pipeServer(t, func(srv net.Conn) {
 		buf := make([]byte, 3)

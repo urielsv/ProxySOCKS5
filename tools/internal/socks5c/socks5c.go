@@ -179,7 +179,17 @@ func Handshake(c net.Conn, cfg *Config, dst Dest, r *Result) {
 	greet[1] = byte(len(methods))
 	copy(greet[2:], methods)
 	if err := writeFull(c, greet); err != nil {
-		failIO(r, err, FailConnect)
+		// Nothing has been read yet, so a reset here is still zero selection bytes.
+		if isTimeout(err) {
+			r.Err = err
+			return
+		}
+		if cfg.ExpectCap {
+			r.Outcome = RejectedByCap
+		} else {
+			r.Outcome = FailConnect
+		}
+		r.Err = err
 		return
 	}
 
@@ -211,16 +221,24 @@ func Handshake(c net.Conn, cfg *Config, dst Dest, r *Result) {
 	}
 	if sel[1] == 0x02 {
 		if err := writeAuth(c, cfg.User, cfg.Pass); err != nil {
-			if errors.Is(err, errCredLen) {
-				r.Err = err
-				return
-			}
-			failIO(r, err, FailAuth)
+			// A length error, a timeout or a dropped connection is not a status.
+			r.Err = err
 			return
 		}
 		var st [2]byte
-		if _, err := io.ReadFull(c, st[:]); err != nil {
-			failIO(r, err, FailAuth)
+		n, err := io.ReadFull(c, st[:])
+		if isTimeout(err) {
+			r.Err = err
+			return
+		}
+		if err != nil && n == 0 {
+			r.Outcome = FailOther
+			r.Err = err
+			return
+		}
+		if err != nil {
+			r.Outcome = FailAuth
+			r.Err = err
 			return
 		}
 		r.T.Auth = time.Now()
@@ -245,21 +263,25 @@ func Handshake(c net.Conn, cfg *Config, dst Dest, r *Result) {
 		failIO(r, err, FailOther)
 		return
 	}
-	r.T.Reply = time.Now()
 	r.Reply = hdr[1]
 	if hdr[0] != 5 {
+		r.T.Reply = time.Now()
 		r.Err = errMalformed
 		return
 	}
 	if hdr[1] != 0 {
+		r.T.Reply = time.Now()
 		r.Outcome = FailReply
 		return
 	}
 	if hdr[2] != 0 {
+		r.T.Reply = time.Now()
 		r.Err = errMalformed
 		return
 	}
 	bound, err := readBound(c, hdr[3])
+	// The reply includes BND.ADDR, so the clock stops after that read.
+	r.T.Reply = time.Now()
 	if err != nil {
 		failIO(r, err, FailOther)
 		return
