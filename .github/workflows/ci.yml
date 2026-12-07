@@ -57,9 +57,17 @@ jobs:
             exit 1
           fi
           grep -q "release debug asan tsan profile" /tmp/profile-foo.out
+          # `! cmd` never trips `set -e`, so each check fails explicitly.
           if [ "$(uname -s)" = Darwin ]; then
-            ! otool -L bin/socks5d bin/socks5ctl | grep -i check
+            libs=$(otool -L bin/socks5d bin/socks5ctl)
           else
-            ! ldd bin/socks5d bin/socks5ctl | grep -i check
+            libs=$(ldd bin/socks5d bin/socks5ctl)
           fi
-          ! nm bin/socks5d bin/socks5ctl | grep -i check
+          if printf '%s\n' "$libs" | grep -i check; then
+            echo "check is linked into a shipped binary"
+            exit 1
+          fi
+          if nm bin/socks5d bin/socks5ctl | grep -i check; then
+            echo "check symbols are in a shipped binary"
+            exit 1
+          fi

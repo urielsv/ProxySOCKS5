@@ -28,10 +28,27 @@ static Suite *suite_with(const char *name, const TTest *test) {
     return suite;
 }
 
+static Suite *pass_suite(void) {
+    return suite_with("pass", inner_pass);
+}
+
+static Suite *fail_suite(void) {
+    return suite_with("fail", inner_fail);
+}
+
+static Suite *empty_suite(void) {
+    return suite_create("empty");
+}
+
+static Suite *crash_suite(void) {
+    return suite_with("crash", inner_crash);
+}
+
 /* Inner suites are no-fork (design). They run in a child so a failure
  * longjmp or an abort cannot unwind this test, and so the parent's CK_FORK
- * — set to "no" when a wrapper runs the binary — stays as it was. */
-static int run_inner(Suite *suite) {
+ * — set to "no" when a wrapper runs the binary — stays as it was. The child
+ * builds the suite, so the parent holds no Suite that LeakSanitizer reports. */
+static int run_inner(Suite *(*make_suite)(void)) {
     static const int sigs[] = {SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGILL};
     pid_t pid = fork();
     int status;
@@ -49,7 +66,7 @@ static int run_inner(Suite *suite) {
         if (setenv("CK_FORK", "no", 1) != 0) {
             _exit(2);
         }
-        _exit(test_run(suite, CK_SILENT) == EXIT_SUCCESS ? 0 : 1);
+        _exit(test_run(make_suite(), CK_SILENT) == EXIT_SUCCESS ? 0 : 1);
     }
     if (waitpid(pid, &status, 0) < 0) {
         ck_abort_msg("waitpid failed");
@@ -61,22 +78,22 @@ static int run_inner(Suite *suite) {
 }
 
 START_TEST(passing_suite_exits_success) {
-    ck_assert_int_eq(run_inner(suite_with("pass", inner_pass)), EXIT_SUCCESS);
+    ck_assert_int_eq(run_inner(pass_suite), EXIT_SUCCESS);
 }
 END_TEST
 
 START_TEST(failing_suite_exits_failure) {
-    ck_assert_int_eq(run_inner(suite_with("fail", inner_fail)), EXIT_FAILURE);
+    ck_assert_int_eq(run_inner(fail_suite), EXIT_FAILURE);
 }
 END_TEST
 
 START_TEST(empty_suite_exits_failure) {
-    ck_assert_int_eq(run_inner(suite_create("empty")), EXIT_FAILURE);
+    ck_assert_int_eq(run_inner(empty_suite), EXIT_FAILURE);
 }
 END_TEST
 
 START_TEST(crashing_suite_exits_failure) {
-    ck_assert_int_eq(run_inner(suite_with("crash", inner_crash)), EXIT_FAILURE);
+    ck_assert_int_eq(run_inner(crash_suite), EXIT_FAILURE);
 }
 END_TEST
 
