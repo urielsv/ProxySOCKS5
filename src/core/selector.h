@@ -53,6 +53,11 @@ selector_status selector_unregister_fd(fd_selector s, int fd);
 selector_status selector_set_interest(fd_selector s, int fd, fd_interest interest);
 selector_status selector_set_interest_key(struct selector_key *key, fd_interest interest);
 selector_status selector_select(fd_selector s);
+/* Only wake is safe across threads and from a signal handler.
+ * If a signal interrupts poll, the queued byte is processed on the next iteration. */
+void selector_wake(fd_selector s);
+selector_status selector_set_wake_handler(fd_selector s, void (*fn)(void *ctx), void *ctx);
+selector_status selector_notify_block(fd_selector s, selector_id id);
 size_t selector_count(const fd_selector s);
 int selector_fd_set_nio(int fd);
 

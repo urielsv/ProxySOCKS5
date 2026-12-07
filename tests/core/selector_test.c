@@ -58,7 +58,7 @@ START_TEST(registrations_are_validated_and_reused_ids_are_stale) {
                      SELECTOR_SUCCESS);
     ck_assert_uint_ne(reused.gen, original.gen);
     ck_assert_int_eq(selector_set_interest_key(&obs.key, OP_READ), SELECTOR_STALE);
-    ck_assert_uint_eq(selector_count(selector), 1);
+    ck_assert_uint_eq(selector_count(selector), 2);
 
     selector_destroy(selector);
     ck_assert_uint_eq(obs.closes, 2);
