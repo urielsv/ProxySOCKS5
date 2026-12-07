@@ -33,16 +33,37 @@ func TestLevelListStopsOnTheTarget(t *testing.T) {
 }
 
 func TestBudgetReportsBothLimits(t *testing.T) {
-	code, msg := budget(50, 1, 1, 100, 200, false, 0, 0)
+	code, msg := budget(50, 1, 1, false, 100, 200, false, 0, 0)
 	if code != 3 || !strings.Contains(msg, "100") || !strings.Contains(msg, "200") || !strings.Contains(msg, "114") {
 		t.Fatalf("nofile code %d msg %q", code, msg)
 	}
-	code, msg = budget(10, 1, 1, 10_000, 10_000, true, 1000, 1005)
+	code, msg = budget(10, 1, 1, false, 10_000, 10_000, true, 1000, 1005)
 	if code != 3 || !strings.Contains(msg, "1000") || !strings.Contains(msg, "1005") || !strings.Contains(msg, "sessions per pair 10") {
 		t.Fatalf("ports code %d msg %q", code, msg)
 	}
-	if code, msg = budget(10, 1, 1, 10_000, 10_000, false, 0, 0); code != 0 {
+	if code, msg = budget(10, 1, 1, false, 10_000, 10_000, false, 0, 0); code != 0 {
 		t.Fatalf("unknown ports should pass, code %d %s", code, msg)
+	}
+}
+
+func TestBudgetProxiedCountsEachSide(t *testing.T) {
+	// -direct with 2 sources and 2 destinations: 6 per (src, dest) pair fits 6 ports.
+	if code, msg := budget(12, 2, 2, false, 10_000, 10_000, true, 1000, 1005); code != 0 {
+		t.Fatalf("direct code %d msg %q", code, msg)
+	}
+	// Proxied, all 12 go to the proxy from 2 sources and to 4 destinations: 6 and 3 fit.
+	if code, msg := budget(12, 2, 4, true, 10_000, 10_000, true, 1000, 1005); code != 0 {
+		t.Fatalf("proxied fit code %d msg %q", code, msg)
+	}
+	// One source to the proxy: 12 > 6.
+	code, msg := budget(12, 1, 4, true, 10_000, 10_000, true, 1000, 1005)
+	if code != 3 || !strings.Contains(msg, "per source to the proxy 12") {
+		t.Fatalf("proxied src code %d msg %q", code, msg)
+	}
+	// Enough sources, one destination from the proxy: 12 > 6.
+	code, msg = budget(12, 4, 1, true, 10_000, 10_000, true, 1000, 1005)
+	if code != 3 || !strings.Contains(msg, "per destination from the proxy 12") {
+		t.Fatalf("proxied dest code %d msg %q", code, msg)
 	}
 }
 

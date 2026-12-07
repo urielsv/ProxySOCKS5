@@ -64,7 +64,7 @@ func Run(ctx context.Context, cfg Config) (code int, msg string) {
 	if msg := validate(cfg); msg != "" {
 		return 3, msg
 	}
-	if code, msg := checkBudget(cfg.Target, len(cfg.Srcs), len(cfg.Dests)); code != 0 {
+	if code, msg := checkBudget(cfg.Target, len(cfg.Srcs), len(cfg.Dests), cfg.Proxy != ""); code != 0 {
 		return code, msg
 	}
 	if cfg.Commit == "" {
@@ -185,29 +185,48 @@ func validate(cfg Config) string {
 	return ""
 }
 
-func checkBudget(sessions, nSrc, nDest int) (int, string) {
+func checkBudget(sessions, nSrc, nDest int, proxied bool) (int, string) {
 	soft, hard, err := hostinfo.RaiseNofile()
 	if err != nil {
 		return 3, err.Error()
 	}
 	lo, hi, ok := hostinfo.EphemeralPorts()
-	return budget(sessions, nSrc, nDest, soft, hard, ok, lo, hi)
+	return budget(sessions, nSrc, nDest, proxied, soft, hard, ok, lo, hi)
 }
 
-func budget(sessions, nSrc, nDest int, soft, hard uint64, portsOK bool, lo, hi int) (int, string) {
+func budget(sessions, nSrc, nDest int, proxied bool, soft, hard uint64, portsOK bool, lo, hi int) (int, string) {
 	need := uint64(sessions + 64)
 	if soft < need {
 		return 3, fmt.Sprintf("RLIMIT_NOFILE soft %d hard %d, need %d", soft, hard, need)
 	}
 	// An unreadable range is not treated as exceeded: the check needs both
 	// ends, and failing closed would reject every run on a host without them.
-	if portsOK {
-		per := maxPerPair(sessions, nSrc, nDest)
-		if per > hi-lo+1 {
+	if !portsOK {
+		return 0, ""
+	}
+	ports := hi - lo + 1
+	if !proxied {
+		if per := maxPerPair(sessions, nSrc, nDest); per > ports {
 			return 3, fmt.Sprintf("ephemeral ports %d-%d, sessions per pair %d", lo, hi, per)
 		}
+		return 0, ""
+	}
+	// Every generator socket targets the one proxy address, and the proxy dials
+	// every destination from its one address, so each side shares a single peer.
+	if per := ceilDiv(sessions, nSrc); per > ports {
+		return 3, fmt.Sprintf("ephemeral ports %d-%d, sessions per source to the proxy %d", lo, hi, per)
+	}
+	if per := ceilDiv(sessions, nDest); per > ports {
+		return 3, fmt.Sprintf("ephemeral ports %d-%d, sessions per destination from the proxy %d", lo, hi, per)
 	}
 	return 0, ""
+}
+
+func ceilDiv(n, d int) int {
+	if d < 1 {
+		d = 1
+	}
+	return (n + d - 1) / d
 }
 
 func maxPerPair(sessions, nSrc, nDest int) int {
