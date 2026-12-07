@@ -218,8 +218,12 @@ func TestSlowRateZeroNeverReads(t *testing.T) {
 
 func TestResetIsConnReset(t *testing.T) {
 	r := start(t, Config{Reset: []string{"127.0.0.1:0"}})
-	conn := dial(t, r.Reset[0])
-	_, err := conn.Read(make([]byte, 8))
+	conn, err := net.Dial("tcp", r.Reset[0].String())
+	// On macOS the RST can land before connect returns, which is the same reset.
+	if err == nil {
+		defer conn.Close()
+		_, err = conn.Read(make([]byte, 8))
+	}
 	if !errors.Is(err, syscall.ECONNRESET) {
 		t.Fatalf("read err = %v, want ECONNRESET", err)
 	}
