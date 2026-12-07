@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -15,7 +16,9 @@ import (
 // CPUSampler reports the busiest allowed CPU since the previous call.
 // root is a filesystem root so tests can pass a fixture tree; empty reads the host.
 // Without /proc/stat (macOS) it reports this process's CPU time divided by GOMAXPROCS.
+// It is safe for concurrent use.
 type CPUSampler struct {
+	mu      sync.Mutex // every call moves the baseline, so callers must not interleave
 	root    string
 	useProc bool
 	prev    map[int]cpuTimes
@@ -45,6 +48,8 @@ func NewCPUSampler(root string) *CPUSampler {
 // MaxBusyPct is the busiest allowed CPU, 0–100 and above if a CPU was saturated
 // for more than the wall interval. The first call returns 0; it only stores a baseline.
 func (s *CPUSampler) MaxBusyPct() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.useProc {
 		return s.procPct()
 	}

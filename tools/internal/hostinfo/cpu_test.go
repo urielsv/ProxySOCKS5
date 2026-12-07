@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -73,4 +74,20 @@ func TestRaiseNofileReachesHardLimit(t *testing.T) {
 	if hard == 0 {
 		t.Fatal("hard limit is 0")
 	}
+}
+
+// The mocks stats listener samples from one goroutine per connection.
+func TestMaxBusyPctConcurrentCalls(t *testing.T) {
+	s := NewCPUSampler("")
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				_ = s.MaxBusyPct()
+			}
+		}()
+	}
+	wg.Wait()
 }
