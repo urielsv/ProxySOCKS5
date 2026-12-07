@@ -598,8 +598,9 @@ func drain(r *hdr.Recorder) *hdr.Histogram {
 }
 
 func judge(cfg Config, row results.SummaryRow, handP99, echoP99, lagP99 time.Duration, haveLag, refChecked, refOK, addrExhausted, emfile, haveHand, haveEcho bool) (pass, valid bool, notes string) {
+	// The generator ran out of descriptors, so the point says nothing about the proxy.
 	if emfile {
-		return false, false, "gen-emfile"
+		return true, false, "gen-emfile"
 	}
 	fails := row.FailConnect + row.FailMethod + row.FailAuth + row.FailOther
 	for _, n := range row.FailReply {

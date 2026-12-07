@@ -81,9 +81,10 @@ func TestJudge(t *testing.T) {
 	if !pass || valid || notes != "no-reference" {
 		t.Fatalf("ref pass=%t valid=%t notes=%q", pass, valid, notes)
 	}
-	_, valid, notes = judge(cfg, row, 0, 0, 0, false, false, false, false, true, true, true)
-	if valid || notes != "gen-emfile" {
-		t.Fatalf("emfile valid=%t notes=%q", valid, notes)
+	row = results.SummaryRow{Scheduled: 2, Established: 1, FailOther: 1}
+	pass, valid, notes = judge(cfg, row, 0, 0, 0, false, false, false, false, true, true, true)
+	if !pass || valid || notes != "gen-emfile" {
+		t.Fatalf("emfile pass=%t valid=%t notes=%q", pass, valid, notes)
 	}
 }
 
