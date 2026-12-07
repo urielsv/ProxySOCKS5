@@ -40,6 +40,6 @@ jobs:
         run: |
           for d in tools/stress tools/lab tools/profile; do
             if [ -d "$d" ]; then
-              find "$d" -name '*.sh' -exec sh -n {} \;
+              find "$d" -name '*.sh' -exec sh -c 'for f; do sh -n "$f" || exit 1; done' sh {} +
             fi
           done
