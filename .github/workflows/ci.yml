@@ -1,0 +1,73 @@
+name: ci
+
+# C build gate (NFR-018). No job reads secrets, so fork PRs run the same steps.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-test:
+    name: build-test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install check
+        run: |
+          if [ "$(uname -s)" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y pkg-config check libsubunit-dev
+          else
+            brew install pkg-config check
+          fi
+
+      - name: Build
+        run: make -j"$(getconf _NPROCESSORS_ONLN)"
+
+      - name: Unit tests
+        run: make test -j"$(getconf _NPROCESSORS_ONLN)"
+
+      - name: ASan and UBSan
+        run: |
+          if [ "$(uname -s)" = Linux ]; then
+            sudo sysctl vm.mmap_rnd_bits=28
+          fi
+          make asan -j"$(getconf _NPROCESSORS_ONLN)"
+
+      - name: Build self-checks
+        run: |
+          set -eu
+          make -j"$(getconf _NPROCESSORS_ONLN)"
+          cmp bin/socks5d build/release/bin/socks5d
+          cmp bin/socks5ctl build/release/bin/socks5ctl
+          if make PROFILE=foo >/tmp/profile-foo.out 2>&1; then
+            echo "PROFILE=foo should have stopped the build"
+            exit 1
+          fi
+          grep -q "release debug asan tsan profile" /tmp/profile-foo.out
+          # `! cmd` never trips `set -e`, so each check fails explicitly.
+          if [ "$(uname -s)" = Darwin ]; then
+            libs=$(otool -L bin/socks5d bin/socks5ctl)
+          else
+            libs=$(ldd bin/socks5d bin/socks5ctl)
+          fi
+          if printf '%s\n' "$libs" | grep -i check; then
+            echo "check is linked into a shipped binary"
+            exit 1
+          fi
+          if nm bin/socks5d bin/socks5ctl | grep -i check; then
+            echo "check symbols are in a shipped binary"
+            exit 1
+          fi

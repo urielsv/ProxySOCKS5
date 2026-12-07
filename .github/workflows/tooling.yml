@@ -1,7 +1,7 @@
 name: tooling
 
-# Checks the repository's own tooling until the C build exists; the full
-# CI gate (NFR-018) lands with the first Makefile.
+# Repository tooling: shell hooks and skill links. The C gate (build, unit
+# tests, sanitizers) is ci.yml.
 on:
   pull_request:
 
