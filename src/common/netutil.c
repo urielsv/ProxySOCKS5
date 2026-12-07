@@ -41,7 +41,8 @@ int netutil_sockaddr_format(char *buf, size_t size, const struct sockaddr *sa) {
 
 bool netutil_parse_ip(const char *text, uint16_t port, struct sockaddr_storage *out,
                       socklen_t *len) {
-    if (text == NULL) {
+    /* Darwin accepts IPv6 zone suffixes and may look up their interfaces. */
+    if (text == NULL || strchr(text, '%') != NULL) {
         return false;
     }
 

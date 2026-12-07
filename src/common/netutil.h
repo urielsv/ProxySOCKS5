@@ -21,7 +21,7 @@
 /* Returns the full text length. A size of zero permits a NULL output buffer. */
 int netutil_sockaddr_format(char *buf, size_t size, const struct sockaddr *sa);
 
-/* On success sets the address and its length. On failure leaves both untouched. */
+/* Parses an unscoped literal. On failure leaves the address and length untouched. */
 bool netutil_parse_ip(const char *text, uint16_t port, struct sockaddr_storage *out,
                       socklen_t *len);
 

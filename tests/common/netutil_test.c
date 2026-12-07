@@ -91,7 +91,7 @@ END_TEST
 /* FR-016 */
 START_TEST(parse_rejects_invalid_literals_and_leaves_outputs_untouched) {
     static const char *const invalid[] = {"1.2.3",       "256.0.0.1", "fe80::1%en0", "",
-                                          "example.org", "[::1]",     NULL};
+                                          "example.org", "[::1]",     "::1%1",       NULL};
     struct sockaddr_storage storage;
     unsigned char original[sizeof storage];
     socklen_t length = 17;
@@ -99,7 +99,8 @@ START_TEST(parse_rejects_invalid_literals_and_leaves_outputs_untouched) {
     memcpy(&storage, original, sizeof original);
 
     for (size_t i = 0; i < ARRAY_LEN(invalid); i++) {
-        ck_assert(!netutil_parse_ip(invalid[i], 80, &storage, &length));
+        ck_assert_msg(!netutil_parse_ip(invalid[i], 80, &storage, &length),
+                      "accepted invalid literal: %s", invalid[i] == NULL ? "(null)" : invalid[i]);
         ck_assert_uint_eq(length, 17);
         ck_assert_int_eq(memcmp(&storage, original, sizeof original), 0);
     }
@@ -125,14 +126,14 @@ static int send_after_peer_close(int send_flags) {
     }
 
     int result = EXIT_FAILURE;
-    if (close(sockets[1]) == 0) {
-        const int flags = fcntl(sockets[0], F_GETFL);
-        if (flags >= 0 && fcntl(sockets[0], F_SETFL, flags | O_NONBLOCK) == 0 &&
-            netutil_set_nosigpipe(sockets[0]) == 0) {
-            const ssize_t sent = send(sockets[0], "x", 1, send_flags);
-            if (sent == -1 && errno == EPIPE) {
-                result = EXIT_SUCCESS;
-            }
+    const int flags = fcntl(sockets[0], F_GETFL);
+    /* Darwin rejects socket options after both directions have shut down. */
+    const bool configured = flags >= 0 && fcntl(sockets[0], F_SETFL, flags | O_NONBLOCK) == 0 &&
+                            netutil_set_nosigpipe(sockets[0]) == 0;
+    if (close(sockets[1]) == 0 && configured) {
+        const ssize_t sent = send(sockets[0], "x", 1, send_flags);
+        if (sent == -1 && errno == EPIPE) {
+            result = EXIT_SUCCESS;
         }
     }
     if (close(sockets[0]) < 0) {
