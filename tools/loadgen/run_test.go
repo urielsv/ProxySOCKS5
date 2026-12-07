@@ -93,6 +93,21 @@ func TestHoldCorruptionFailsThePoint(t *testing.T) {
 	}
 }
 
+func TestHoldCloseAfterReplyFailsP4(t *testing.T) {
+	ln := listenSOCKS(t, socksOpt{user: "alice", pass: "s3cret-value", payload: 64, closeAfter: true})
+	dir := t.TempDir()
+	_, stderr, code := runHold(t, dir, ln.Addr().String(), false, []string{
+		"-target", "3", "-step", "3", "-open-rate", "50", "-step-hold", "150ms", "-interval", "20ms",
+	})
+	if code != 1 {
+		t.Fatalf("code %d stderr %s", code, stderr)
+	}
+	row := lastSummary(t, dir)
+	if row["closed_unexpected"] != "3" || row["pass"] != "false" || !strings.Contains(row["notes"], "P4") {
+		t.Fatalf("row %v", row)
+	}
+}
+
 func TestHoldExpectCap(t *testing.T) {
 	if soft, _, err := hostinfo.RaiseNofile(); err != nil || soft < 200 {
 		t.Skipf("nofile soft %d", soft)
@@ -231,6 +246,7 @@ type socksOpt struct {
 	cap        int
 	delay      time.Duration
 	corrupt    bool
+	closeAfter bool // close right after the CONNECT reply
 }
 
 func listenSOCKS(t *testing.T, opt socksOpt) net.Listener {
@@ -311,7 +327,7 @@ func serveSOCKS(c net.Conn, opt socksOpt, live *atomic.Int32) {
 			return
 		}
 	}
-	if _, err := c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 1}); err != nil {
+	if _, err := c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 1}); err != nil || opt.closeAfter {
 		return
 	}
 	_ = c.SetDeadline(time.Time{})
