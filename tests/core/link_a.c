@@ -2,6 +2,7 @@
 #include "common/util.h"
 
 #include "common/buffer.h"
+#include "common/log.h"
 
 #include <stdlib.h>
 

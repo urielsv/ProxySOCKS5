@@ -1,5 +1,6 @@
 /* C-001: exercise both public headers in separate translation units. */
 #include "common/buffer.h"
+#include "common/log.h"
 
 #include "common/util.h"
 
