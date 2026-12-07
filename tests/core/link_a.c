@@ -4,6 +4,7 @@
 #include "common/buffer.h"
 #include "common/log.h"
 #include "core/selector.h"
+#include "core/stm.h"
 
 #include <stdlib.h>
 
