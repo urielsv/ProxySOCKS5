@@ -48,7 +48,8 @@ SERVER_SRCS := $(wildcard src/server/*/*.c)
 CLIENT_SRCS := $(filter-out src/client/main.c,$(wildcard src/client/*.c))
 DERIVED_SRCS := src/common/buffer.c src/common/buffer.h src/common/util.h \
                 tests/common/buffer_test.c tests/core/selector_test.c \
-                src/core/selector.c src/core/selector.h
+                src/core/selector.c src/core/selector.h \
+                src/core/resolver.c src/core/resolver.h
 
 LINK_OBJS := $(B)/tests/core/link_a.o $(B)/tests/core/link_b.o
 LINK_BIN  := $(B)/tests/core/link_test
