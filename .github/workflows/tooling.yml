@@ -1,7 +1,7 @@
 name: tooling
 
-# Repository tooling: shell hooks and skill links. The C gate (build, unit
-# tests, sanitizers) is ci.yml.
+# Repository tooling: shell hooks, skill links and the Go tools under tools/.
+# The C gate (build, unit tests, sanitizers) is ci.yml.
 on:
   pull_request:
 
@@ -21,4 +21,27 @@ jobs:
         run: |
           for l in .kiro/skills/* .claude/skills/*; do
             test -f "$l/SKILL.md" || { echo "broken skill link: $l"; exit 1; }
+          done
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          # The module has no dependencies, so there is no go.sum to key the cache on.
+          cache-dependency-path: tools/go.mod
+      - name: gofmt, vet, test
+        working-directory: tools
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+      - name: Shell syntax of tool scripts
+        run: |
+          for d in tools/stress tools/lab tools/profile; do
+            if [ -d "$d" ]; then
+              find "$d" -name '*.sh' -exec sh -c 'for f; do sh -n "$f" || exit 1; done' sh {} +
+            fi
           done

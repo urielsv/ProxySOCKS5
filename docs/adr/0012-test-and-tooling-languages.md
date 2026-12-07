@@ -14,4 +14,5 @@ Unit tests are C, written with the `check` library that the course material's te
 ## Consequences
 
 - `check` is a third-party library, even though only tests link it. Approval is requested on the forum (C-003, `docs/staff-questions.md`), along with whether development tools count as libraries.
+- Go code under `tools/` imports only the standard library while staff question 2 is open (C-003). No third-party module is added until the course staff answers it; the histogram the load generator needs is written in-tree for the same reason.
 - Contributors need Go, Python 3 and `check` installed, or use the lab container (ADR-0016), which has them all.
