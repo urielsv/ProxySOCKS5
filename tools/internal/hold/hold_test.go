@@ -1,11 +1,18 @@
 package hold
 
 import (
+	"context"
+	"encoding/csv"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urielsv/ProxySOCKS5/tools/internal/results"
+	"github.com/urielsv/ProxySOCKS5/tools/internal/socks5c"
 )
 
 func TestLevelListStopsOnTheTarget(t *testing.T) {
@@ -77,5 +84,74 @@ func TestJudge(t *testing.T) {
 	_, valid, notes = judge(cfg, row, 0, 0, 0, false, false, false, false, true, true, true)
 	if valid || notes != "gen-emfile" {
 		t.Fatalf("emfile valid=%t notes=%q", valid, notes)
+	}
+}
+
+func TestRampDownEndsWhenThePeerIgnoresFIN(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		_ = ln.Close()
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = io.Copy(c, c)
+				// Echo until our FIN, then keep the socket open.
+				<-release
+			}()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	dir := t.TempDir()
+	cfg := Config{
+		Dests:  []socks5c.Dest{{ATYP: 1, Host: "127.0.0.1", Port: uint16(port)}},
+		Target: 2, Step: 2, OpenRate: 50, Duration: 100 * time.Millisecond,
+		Payload: 64, Interval: 20 * time.Millisecond, Reps: 1, Out: dir, Commit: "test",
+		HandshakeP99: time.Second, EchoP99: time.Second, LagP99: time.Hour,
+		DialTimeout: 200 * time.Millisecond,
+	}
+	type result struct {
+		code int
+		msg  string
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, msg := Run(context.Background(), cfg)
+		done <- result{code, msg}
+	}()
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ramp-down hung on a peer that never closes")
+	}
+	if got.code != 0 {
+		t.Fatalf("code %d msg %s", got.code, got.msg)
+	}
+	f, err := os.Open(filepath.Join(dir, "summary.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	recs, err := csv.NewReader(f).ReadAll()
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("summary %v err %v", recs, err)
+	}
+	row := map[string]string{}
+	for i, name := range recs[0] {
+		row[name] = recs[1][i]
+	}
+	if row["notes"] != "rampdown-timeout 2" || row["pass"] != "true" {
+		t.Fatalf("row %v", row)
 	}
 }

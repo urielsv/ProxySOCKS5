@@ -282,7 +282,7 @@ type pointStats struct {
 	established, rejected                        atomic.Uint64
 	failConnect, failMethod, failAuth, failOther atomic.Uint64
 	failReply                                    [8]atomic.Uint64
-	closed, mismatch                             atomic.Uint64
+	closed, mismatch, rampTimeout                atomic.Uint64
 	bytesDown, bytesUp                           atomic.Uint64
 	addrExhausted, emfile                        atomic.Bool
 }
@@ -457,6 +457,8 @@ func runSession(ctx context.Context, cfg Config, st *pointStats, m *metrics, id 
 		if ctx.Err() != nil {
 			if tc, ok := c.(*net.TCPConn); ok {
 				_ = tc.CloseWrite()
+				// A proxy that never closes after our FIN must not hang the ramp-down.
+				_ = tc.SetReadDeadline(time.Now().Add(dialTimeout(cfg)))
 				return
 			}
 		}
@@ -495,6 +497,10 @@ func readHeartbeats(ctx context.Context, c net.Conn, cfg Config, st *pointStats,
 	for seq := uint64(0); ; seq++ {
 		if _, err := io.ReadFull(c, buf); err != nil {
 			if ctx.Err() != nil {
+				var ne net.Error
+				if errors.As(err, &ne) && ne.Timeout() {
+					st.rampTimeout.Add(1)
+				}
 				return
 			}
 			st.closed.Add(1)
@@ -579,6 +585,10 @@ func finishPoint(w *results.Writer, cfg Config, id string, rep, n, issued int, s
 		nsAt(hand, 99), nsAt(echo, 99), nsAt(lag, 99), lag.Count() > 0,
 		refChecked, refOK, st.addrExhausted.Load(), st.emfile.Load(),
 		hand.Count() > 0, echo.Count() > 0)
+	// Ramp-down starts after the window, so a missing close is recorded, not scored.
+	if n := st.rampTimeout.Load(); n > 0 {
+		row.Notes = strings.TrimSpace(fmt.Sprintf("%s rampdown-timeout %d", row.Notes, n))
+	}
 	return row, nil
 }
 
