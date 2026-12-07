@@ -1,7 +1,7 @@
 name: tooling
 
-# Repository tooling: shell hooks and skill links. The C gate (build, unit
-# tests, sanitizers) is ci.yml.
+# Repository tooling: shell hooks, skill links and the Go tools under tools/.
+# The C gate (build, unit tests, sanitizers) is ci.yml.
 on:
   pull_request:
 
