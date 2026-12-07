@@ -135,10 +135,12 @@ func Dial(ctx context.Context, cfg *Config, dst Dest, scheduled time.Time) (net.
 		r.Outcome = OK
 		return c, r
 	}
-	// A cancel after the dial has to unblock Handshake. Stop closes first on
-	// the success path so the watcher cannot arm a deadline on a live session.
+	// A cancel after the dial has to unblock Handshake. The watcher may still
+	// win the race after Handshake returns, so wait for it and clear its deadline.
 	stop := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		select {
 		case <-ctx.Done():
 			_ = c.SetDeadline(time.Unix(0, 1))
@@ -147,10 +149,12 @@ func Dial(ctx context.Context, cfg *Config, dst Dest, scheduled time.Time) (net.
 	}()
 	Handshake(c, cfg, dst, &r)
 	close(stop)
+	<-done
 	if r.Outcome != OK {
 		_ = c.Close()
 		return nil, r
 	}
+	_ = c.SetDeadline(time.Time{})
 	return c, r
 }
 
