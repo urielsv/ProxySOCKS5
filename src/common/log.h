@@ -5,7 +5,10 @@
 
 enum log_level { LOG_LEVEL_ERROR, LOG_LEVEL_WARN, LOG_LEVEL_INFO, LOG_LEVEL_DEBUG };
 
-#define LOG_LINE_MAX 512
+enum log_drain_status { LOG_DRAIN_EMPTY, LOG_DRAIN_MORE, LOG_DRAIN_ERROR };
+
+#define LOG_LINE_MAX  512
+#define LOG_RING_SIZE 16384
 
 #if defined(__GNUC__)
 #define LOG_PRINTF(f, a) __attribute__((format(printf, f, a)))
@@ -20,5 +23,13 @@ bool log_enabled(enum log_level level);
 bool log_level_parse(const char *s, enum log_level *out);
 const char *log_level_name(enum log_level level);
 void log_emit(enum log_level level, const char *fmt, ...) LOG_PRINTF(2, 3);
+
+/* The attached descriptor must already be non-blocking. */
+void log_attach(void (*notify)(void *ctx), void *ctx);
+void log_detach(void);
+bool log_pending(void);
+enum log_drain_status log_drain(void);
+int log_descriptor(void);
+void *log_attachment(void (*notify)(void *ctx));
 
 #endif
