@@ -52,6 +52,8 @@ selector_status selector_register(fd_selector s, int fd, const fd_handler *h, fd
 selector_status selector_unregister_fd(fd_selector s, int fd);
 selector_status selector_set_interest(fd_selector s, int fd, fd_interest interest);
 selector_status selector_set_interest_key(struct selector_key *key, fd_interest interest);
+/* A delay of zero clears the deadline. */
+selector_status selector_set_timeout(fd_selector s, int fd, uint32_t ms);
 selector_status selector_select(fd_selector s);
 size_t selector_count(const fd_selector s);
 int selector_fd_set_nio(int fd);
