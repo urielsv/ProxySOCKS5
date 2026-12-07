@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -189,14 +190,18 @@ struct transfer {
     unsigned writes;
 };
 
+static void fill_pattern(unsigned char *data, size_t length, size_t offset) {
+    for (size_t i = 0; i < length; i++) {
+        data[i] = (unsigned char)((offset + i) % 251);
+    }
+}
+
 static void transfer_write(struct selector_key *key) {
     struct transfer *transfer = key->data;
     unsigned char data[CHUNK_LENGTH];
     size_t remaining = TRANSFER_LENGTH - transfer->sent;
     const size_t count = remaining < sizeof data ? remaining : sizeof data;
-    for (size_t i = 0; i < count; i++) {
-        data[i] = (unsigned char)((transfer->sent + i) % 251);
-    }
+    fill_pattern(data, count, transfer->sent);
     const ssize_t sent = send(key->fd, data, count, 0);
     if (sent < 0) {
         ck_assert(errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
@@ -219,10 +224,13 @@ static void transfer_read(struct selector_key *key) {
         return;
     }
     ck_assert_int_gt(received, 0);
-    for (ssize_t i = 0; i < received; i++) {
-        ck_assert_uint_eq(data[i], (transfer->received + (size_t)i) % 251);
-    }
-    transfer->received += (size_t)received;
+    const size_t count = (size_t)received;
+    ck_assert_uint_le(count, TRANSFER_LENGTH - transfer->received);
+    unsigned char expected[CHUNK_LENGTH];
+    fill_pattern(expected, count, transfer->received);
+    ck_assert_msg(memcmp(data, expected, count) == 0, "incorrect bytes at offset %zu",
+                  transfer->received);
+    transfer->received += count;
 }
 
 START_TEST(nonblocking_socketpair_transfers_a_megabyte_across_iterations) {
