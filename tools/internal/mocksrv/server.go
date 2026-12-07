@@ -189,18 +189,26 @@ func (s *serverState) accept(ln net.Listener, mode string) {
 			go s.stats(conn)
 			continue
 		}
-		s.track(conn)
+		if !s.track(conn) {
+			continue
+		}
 		s.wg.Add(1)
 		go s.serve(conn, mode)
 	}
 }
 
-func (s *serverState) track(conn net.Conn) {
+// track reports false and closes conn once shutdown started, since closeConns may already have run.
+func (s *serverState) track(conn net.Conn) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		_ = conn.Close()
+		return false
+	}
 	s.conns[conn] = struct{}{}
-	s.mu.Unlock()
 	s.current.Add(1)
 	s.total.Add(1)
+	return true
 }
 
 func (s *serverState) serve(conn net.Conn, mode string) {

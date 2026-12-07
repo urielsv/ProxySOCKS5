@@ -1,6 +1,7 @@
 package mocksrv
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -286,4 +287,21 @@ func waitStats(t *testing.T, addr net.Addr, ok func(map[string]string) bool) map
 	}
 	t.Fatalf("stats never matched: %v", last)
 	return nil
+}
+
+func TestTrackAfterShutdownClosesTheConn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	st := &serverState{ctx: ctx, conns: make(map[net.Conn]struct{})}
+	a, b := net.Pipe()
+	defer b.Close()
+	if st.track(a) {
+		t.Fatal("tracked a conn after shutdown")
+	}
+	if len(st.conns) != 0 || st.current.Load() != 0 {
+		t.Fatalf("conns %d current %d", len(st.conns), st.current.Load())
+	}
+	if _, err := b.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("peer read err %v, want EOF", err)
+	}
 }
