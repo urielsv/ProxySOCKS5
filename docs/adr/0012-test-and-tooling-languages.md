@@ -1,6 +1,6 @@
 # Unit tests in C with check; development tools in Go and Python
 
-Unit tests are C, written with the `check` library that the course material's tests already use, and live next to each module (`foo_test.c`). Development tools live in `tools/` and never ship in the graded binaries:
+Unit tests are C, written with the `check` library that the course material's tests already use, and live in `tests/`, mirroring `src/` (`tests/core/selector_test.c` for `src/core/selector.c`). Development tools live in `tools/` and never ship in the graded binaries:
 
 - **Go** for the load generator, the stress harness and the mock services: mock destinations (echo, sink, slow responder, connection resetter) and a mock DNS server that resolves one name to several addresses, some of them dead (exercises FR-006). Goroutines make tens of thousands of concurrent connections cheap.
 - **Python with pytest** for protocol conformance tests that send raw bytes: malformed handshakes, every reply code, byte-by-byte delivery and partial writes.

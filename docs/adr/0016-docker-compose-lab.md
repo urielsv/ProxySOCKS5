@@ -6,7 +6,7 @@ The Makefile offers five build profiles, and `docker compose` runs a lab: the pr
 |---|---|---|
 | `make release` | `-O2` | Shipping and benchmarks |
 | `make debug` | `-O0 -g3` | gdb / lldb |
-| `make asan` | `-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer` | Memory errors and undefined behaviour |
+| `make asan` | `-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer` | Memory errors and undefined behaviour |
 | `make tsan` | `-O1 -g -fsanitize=thread` | The resolver pool (ADR-0004) |
 | `make profile` | `-O2 -g -fno-omit-frame-pointer` | perf, flamegraphs, Instruments |
 

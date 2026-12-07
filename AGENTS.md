@@ -44,7 +44,7 @@ Spec-driven development with the skills in `.agents/skills/`:
 - **DRY with judgment.** Extract on the second real use, not in anticipation. No speculative parameters, dead code, commented-out code or placeholder TODOs.
 - **Every error path handled.** Check every return value; `EINTR`, `EAGAIN`/`EWOULDBLOCK` and `EINPROGRESS` are expected states. Resources released exactly once, on every path.
 - **Bounded memory.** Fixed-size buffers per session, never a whole message in memory; limits come from configuration.
-- **Tests at the seams.** Unit tests with `check` next to the module (`foo_test.c`); protocol edge cases in `tools/conformance/`. Bug fixes start with a red test.
+- **Tests at the seams.** Unit tests with `check` in `tests/`, mirroring `src/` (`tests/core/selector_test.c`); protocol edge cases in `tools/conformance/`. Bug fixes start with a red test.
 - **Format with `.clang-format`**; `snake_case`; comments explain why, in one line where possible.
 - **Derived code keeps attribution**: a header naming the original file in `reference/course-material/` and its author.
 
