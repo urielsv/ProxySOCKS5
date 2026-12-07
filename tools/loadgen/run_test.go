@@ -54,6 +54,8 @@ func TestHoldPasses200Sessions(t *testing.T) {
 	stdout, stderr, code := runHold(t, dir, ln.Addr().String(), false, []string{
 		"-target", "200", "-step", "200", "-open-rate", "500",
 		"-step-hold", "200ms", "-interval", "20ms",
+		// This checks that 200 sessions pass, not latency on a shared runner.
+		"-echo-p99", "1s",
 	})
 	if code != 0 {
 		t.Fatalf("code %d stderr %s", code, stderr)

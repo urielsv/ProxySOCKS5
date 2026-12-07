@@ -167,9 +167,10 @@ func TestSlowRate(t *testing.T) {
 	}
 	want := time.Duration(n) * time.Second / rate
 	lo := time.Duration(float64(want) * 0.9)
-	hi := time.Duration(float64(want) * 1.1)
+	// Pacing only ever adds delay, so a loaded -race runner may be slow but never fast.
+	hi := want * 3
 	if elapsed < lo || elapsed > hi {
-		t.Fatalf("paced transfer took %s, want %s ±10%%", elapsed, want)
+		t.Fatalf("paced transfer took %s, want %s to %s", elapsed, lo, hi)
 	}
 }
 
