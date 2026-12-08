@@ -5,7 +5,8 @@
 #include "core/stm.h"
 
 #include "common/log.h"
-#include "core/selector.h"
+
+#include <stddef.h>
 
 enum event_kind { EVENT_READ, EVENT_WRITE, EVENT_BLOCK, EVENT_TIMEOUT };
 
