@@ -306,6 +306,36 @@ START_TEST(null_config_uses_defaults_and_empty_pools_are_rejected) {
 }
 END_TEST
 
+/* NFR-017, criterion 56: an owner without handle_block gets its result freed and a warning. */
+START_TEST(owner_without_block_handler_has_its_result_freed_and_logged) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    const struct resolver_config config = {.workers = 1, .queue_capacity = 1};
+    struct resolver *r = resolver_new(s, &config);
+    ck_assert_ptr_nonnull(r);
+    const fd_handler handler = {0};
+    selector_id owner;
+    resolver_job_id id;
+    ck_assert_int_eq(selector_register(s, 0, &handler, OP_NOOP, NULL, &owner), SELECTOR_SUCCESS);
+    int logs[2];
+    ck_assert_int_eq(pipe(logs), 0);
+    log_init("resolver-test", logs[1]);
+    ck_assert_int_eq(resolver_submit(r, "127.0.0.1", 80, owner, &id), RESOLVER_OK);
+    ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+    ck_assert_int_eq(resolver_cancel(r, id), RESOLVER_STALE);
+    ck_assert_int_eq(close(logs[1]), 0);
+    log_init("socks5", STDERR_FILENO);
+    char warning[LOG_LINE_MAX + 1];
+    const ssize_t length = read(logs[0], warning, sizeof warning - 1);
+    ck_assert_int_gt(length, 0);
+    warning[length] = '\0';
+    ck_assert_ptr_nonnull(strstr(warning, "warn: resolver result for descriptor 0 discarded"));
+    ck_assert_int_eq(close(logs[0]), 0);
+    resolver_destroy(r);
+    selector_destroy(s);
+}
+END_TEST
+
 static void ignore_result(struct selector_key *key) {
     unsigned *calls = key->data;
     (*calls)++;
@@ -450,6 +480,7 @@ Suite *test_suite(void) {
     tcase_add_test(tc, host_length_is_bounded_at_255_bytes);
     tcase_add_test(tc, several_workers_deliver_every_job_exactly_once);
     tcase_add_test(tc, null_config_uses_defaults_and_empty_pools_are_rejected);
+    tcase_add_test(tc, owner_without_block_handler_has_its_result_freed_and_logged);
     tcase_add_test(tc, unclaimed_results_are_released_and_shutdown_discards_jobs);
     tcase_add_test(tc, owner_can_request_shutdown_while_a_completion_is_being_delivered);
     tcase_add_test(tc, single_worker_delivers_in_fifo_order);

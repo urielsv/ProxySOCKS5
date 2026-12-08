@@ -461,8 +461,10 @@ A byte ring of `LOG_RING_SIZE` with head and tail. `log_emit` in ring mode appen
 | Self-pipe read → `EAGAIN` | End of drain | — |
 | `selector_notify_block` for an old generation | `SELECTOR_STALE` | Caller frees its own result |
 | stm handler missing or out-of-range next state | Logged at error, `error_state` | `on_departure`/`on_arrival` run as for any transition |
-| `resolver_new`: allocation or `pthread_create` fails | NULL | Signal to and join the workers already started, free slots |
+| `resolver_new`: allocation, `pthread_create` or signal-mask restore fails | NULL (a failed restore is logged) | Signal to and join the workers already started, free slots |
 | `resolver_submit`: rings full | `RESOLVER_FULL` | None; the session replies `0x01` (NFR-012) |
+| `resolver_submit`: `clock_gettime` fails | `RESOLVER_FULL` | None; the session replies `0x01` as for any lack of capacity |
+| Drain: `selector_notify_block` → `SELECTOR_IARGS` (owner has no `handle_block`) | Warning logged | `freeaddrinfo`; the slot returns to `FREE` |
 | `getaddrinfo` fails | `DONE` with `gai_error` (and `sys_errno` for `EAI_SYSTEM`), `addrs = NULL` | Session maps it to `0x04` (FR-007, 0003) |
 | Client gone during resolution | `resolver_cancel` | Per the job table; exactly one `freeaddrinfo` |
 | `resolver_destroy` with jobs in flight | Workers joined | `freeaddrinfo` for every `DONE`/`READY` job; no `handle_block` |

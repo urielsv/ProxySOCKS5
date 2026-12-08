@@ -9,9 +9,11 @@
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 
 enum job_state { JOB_FREE, JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_READY };
@@ -33,6 +35,7 @@ struct index_ring {
     size_t capacity, head, count;
 };
 
+/* pthread mutex and cond calls are cast to void: default objects used correctly cannot fail. */
 struct resolver {
     fd_selector selector;
     resolver_lookup_fn lookup;
@@ -161,8 +164,12 @@ static void complete_job(struct resolver *r, uint32_t index) {
     job->state = JOB_READY;
     (void)pthread_mutex_unlock(&r->mutex);
 
-    if (selector_notify_block(r->selector, owner) == SELECTOR_STALE) {
+    const selector_status notified = selector_notify_block(r->selector, owner);
+    if (notified == SELECTOR_STALE) {
         log_emit(LOG_LEVEL_WARN, "resolver result belongs to stale descriptor %d", owner.fd);
+    } else if (notified == SELECTOR_IARGS) {
+        log_emit(LOG_LEVEL_WARN, "resolver result for descriptor %d discarded: no block handler",
+                 owner.fd);
     }
 
     (void)pthread_mutex_lock(&r->mutex);
@@ -201,6 +208,10 @@ static bool start_workers(struct resolver *r, unsigned workers) {
         r->started++;
     }
     const int restored = pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    if (restored != 0) {
+        log_emit(LOG_LEVEL_ERROR, "resolver could not restore the signal mask: %s",
+                 strerror(restored));
+    }
     return restored == 0 && r->started == workers;
 }
 
@@ -271,6 +282,7 @@ void resolver_destroy(struct resolver *r) {
         (void)selector_set_wake_handler(r->selector, NULL, NULL);
     }
     if (r->started != 0) {
+        /* Can stall the loop for the slowest pending getaddrinfo; allowed at shutdown (FR-012). */
         for (unsigned i = 0; i < r->started; i++) {
             (void)pthread_join(r->threads[i], NULL);
         }
@@ -305,10 +317,13 @@ enum resolver_status resolver_submit(struct resolver *r, const char *host, uint1
     }
     char service[sizeof r->jobs[0].port];
     const int formatted = snprintf(service, sizeof service, "%u", (unsigned)port);
-    struct timespec submitted;
-    if (formatted < 0 || (size_t)formatted >= sizeof service ||
-        clock_gettime(CLOCK_MONOTONIC, &submitted) < 0) {
+    if (formatted < 0 || (size_t)formatted >= sizeof service) {
         return RESOLVER_IARGS;
+    }
+    struct timespec submitted;
+    if (clock_gettime(CLOCK_MONOTONIC, &submitted) < 0) {
+        /* Not the caller's fault; FULL makes the session reply 0x01 like any lack of capacity. */
+        return RESOLVER_FULL;
     }
 
     (void)pthread_mutex_lock(&r->mutex);
