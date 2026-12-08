@@ -14,10 +14,13 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 struct observations {
     unsigned reads;
+    unsigned writes;
     unsigned closes;
     struct selector_key key;
 };
@@ -42,6 +45,12 @@ static bool nofile_at_least(rlim_t needed, const char *what) {
 static void record_read(struct selector_key *key) {
     struct observations *obs = key->data;
     obs->reads++;
+    obs->key = *key;
+}
+
+static void record_write(struct selector_key *key) {
+    struct observations *obs = key->data;
+    obs->writes++;
     obs->key = *key;
 }
 
@@ -356,6 +365,191 @@ START_TEST(selector_keeps_more_than_1024_registrations) {
 }
 END_TEST
 
+struct growth {
+    struct observations obs; /* first, so record_write can treat data as observations */
+    int source, target, high;
+    unsigned high_reads;
+};
+
+static void growth_high_read(struct selector_key *key) {
+    struct growth *g = key->data;
+    g->high_reads++;
+}
+
+static const fd_handler growth_high_handler = {.handle_read = growth_high_read};
+
+static void grow_on_read(struct selector_key *key) {
+    struct growth *g = key->data;
+    g->obs.reads++;
+    g->high = fcntl(g->source, F_DUPFD, g->target);
+    ck_assert_int_ge(g->high, g->target);
+    ck_assert_int_eq(selector_register(key->s, g->high, &growth_high_handler, OP_READ, g, NULL),
+                     SELECTOR_SUCCESS);
+}
+
+/* NFR-002, NFR-017, criteria 30, 34: the write handler runs on the grown table, not freed memory.
+ */
+START_TEST(growth_during_read_keeps_the_same_registration_write_handler_valid) {
+    enum { TARGET = 512 };
+    if (!nofile_at_least(TARGET + 32, "slot growth from a read handler")) {
+        return;
+    }
+    fd_selector s = selector_new(1);
+    ck_assert_ptr_nonnull(s);
+    int pair[2], next[2];
+    ck_assert_int_eq(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    ck_assert_int_eq(pipe(next), 0);
+    ck_assert_int_lt(pair[0], TARGET / 2);
+    struct growth g = {.source = next[0], .target = TARGET, .high = -1};
+    const fd_handler both = {.handle_read = grow_on_read, .handle_write = record_write};
+    ck_assert_int_eq(selector_register(s, pair[0], &both, OP_READ | OP_WRITE, &g, NULL),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(write(pair[1], "x", 1), 1);
+    ck_assert_int_eq(write(next[1], "x", 1), 1);
+
+    ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+    ck_assert_uint_eq(g.obs.reads, 1);
+    ck_assert_uint_eq(g.obs.writes, 1);
+    ck_assert_int_eq(g.obs.key.fd, pair[0]);
+    ck_assert_ptr_eq(g.obs.key.data, &g);
+    ck_assert_uint_eq(g.high_reads, 0);
+    ck_assert_int_eq(selector_set_interest(s, pair[0], OP_NOOP), SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+    ck_assert_uint_eq(g.high_reads, 1);
+    selector_destroy(s);
+    ck_assert_int_eq(close(g.high), 0);
+    for (size_t i = 0; i < 2; i++) {
+        ck_assert_int_eq(close(pair[i]), 0);
+        ck_assert_int_eq(close(next[i]), 0);
+    }
+}
+END_TEST
+
+struct chained {
+    int other;
+    unsigned closes;
+    selector_status other_status;
+};
+
+static void close_other(struct selector_key *key) {
+    struct chained *c = key->data;
+    c->closes++;
+    c->other_status = selector_unregister_fd(key->s, c->other);
+}
+
+/* NFR-017, criterion 38 */
+START_TEST(destroy_runs_each_handle_close_once_when_one_unregisters_another) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    int forward[2], backward[2];
+    ck_assert_int_eq(pipe(forward), 0);
+    ck_assert_int_eq(pipe(backward), 0);
+    struct chained first = {.other = forward[1]}, last = {.other = backward[0]};
+    struct observations forward_peer = {0}, backward_peer = {0};
+    const fd_handler chain = {.handle_close = close_other};
+    ck_assert_int_eq(selector_register(s, forward[0], &chain, OP_NOOP, &first, NULL),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_register(s, forward[1], &handler, OP_NOOP, &forward_peer, NULL),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_register(s, backward[0], &handler, OP_NOOP, &backward_peer, NULL),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_register(s, backward[1], &chain, OP_NOOP, &last, NULL),
+                     SELECTOR_SUCCESS);
+
+    selector_destroy(s);
+    ck_assert_uint_eq(first.closes, 1);
+    ck_assert_int_eq(first.other_status, SELECTOR_SUCCESS);
+    ck_assert_uint_eq(forward_peer.closes, 1);
+    ck_assert_uint_eq(backward_peer.closes, 1);
+    ck_assert_uint_eq(last.closes, 1);
+    ck_assert_int_eq(last.other_status, SELECTOR_NOTREG);
+    for (size_t i = 0; i < 2; i++) {
+        ck_assert_int_eq(close(forward[i]), 0);
+        ck_assert_int_eq(close(backward[i]), 0);
+    }
+}
+END_TEST
+
+/* NFR-006, criterion 44: data is left unread, so every registration stays ready. */
+START_TEST(each_ready_registration_gets_one_callback_per_event_kind_per_iteration) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    int left[2], right[2], pair[2];
+    struct observations a = {0}, b = {0}, both_obs = {0};
+    const fd_handler both = {.handle_read = record_read, .handle_write = record_write};
+    ck_assert_int_eq(pipe(left), 0);
+    ck_assert_int_eq(pipe(right), 0);
+    ck_assert_int_eq(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    ck_assert_int_eq(selector_register(s, left[0], &handler, OP_READ, &a, NULL), SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_register(s, right[0], &handler, OP_READ, &b, NULL), SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_register(s, pair[0], &both, OP_READ | OP_WRITE, &both_obs, NULL),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(write(left[1], "x", 1), 1);
+    ck_assert_int_eq(write(right[1], "x", 1), 1);
+    ck_assert_int_eq(write(pair[1], "x", 1), 1);
+    for (unsigned i = 1; i <= 3; i++) {
+        ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+        ck_assert_uint_eq(a.reads, i);
+        ck_assert_uint_eq(b.reads, i);
+        ck_assert_uint_eq(both_obs.reads, i);
+        ck_assert_uint_eq(both_obs.writes, i);
+    }
+    selector_destroy(s);
+    for (size_t i = 0; i < 2; i++) {
+        ck_assert_int_eq(close(left[i]), 0);
+        ck_assert_int_eq(close(right[i]), 0);
+        ck_assert_int_eq(close(pair[i]), 0);
+    }
+}
+END_TEST
+
+/* NFR-006, NFR-007, criterion 35: poll must sleep until the wake byte, not spin on the hang-up. */
+START_TEST(hangup_on_a_noop_registration_does_not_spin) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    int muted[2], wake[2];
+    struct observations quiet = {0}, woken = {0};
+    ck_assert_int_eq(pipe(muted), 0);
+    ck_assert_int_eq(pipe(wake), 0);
+    ck_assert_int_eq(selector_register(s, muted[0], &handler, OP_READ, &quiet, NULL),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_set_interest(s, muted[0], OP_NOOP), SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_register(s, wake[0], &handler, OP_READ, &woken, NULL),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(close(muted[1]), 0);
+
+    const pid_t child = fork();
+    ck_assert_int_ge(child, 0);
+    if (child == 0) {
+        const struct timespec delay = {.tv_nsec = 50 * 1000 * 1000};
+        (void)nanosleep(&delay, NULL);
+        _exit(write(wake[1], "x", 1) == 1 ? 0 : 1);
+    }
+    unsigned iterations = 0;
+    while (woken.reads == 0 && iterations < 1000) {
+        ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+        iterations++;
+    }
+    int status;
+    ck_assert_int_eq(waitpid(child, &status, 0), child);
+    ck_assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    ck_assert_uint_eq(woken.reads, 1);
+    ck_assert_uint_le(iterations, 2);
+    ck_assert_uint_eq(quiet.reads, 0);
+    selector_destroy(s);
+    ck_assert_int_eq(close(muted[0]), 0);
+    ck_assert_int_eq(close(wake[0]), 0);
+    ck_assert_int_eq(close(wake[1]), 0);
+}
+END_TEST
+
+/* NFR-016, criterion 30: a capacity whose byte size overflows size_t fails before allocating. */
+START_TEST(an_unrepresentable_initial_capacity_is_rejected) {
+    ck_assert_ptr_null(selector_new(SIZE_MAX));
+    ck_assert_ptr_null(selector_new(SIZE_MAX / 2));
+}
+END_TEST
+
 static void destroy_on_read(struct selector_key *key) {
     struct observations *obs = key->data;
     obs->reads++;
@@ -417,6 +611,11 @@ Suite *test_suite(void) {
     tcase_add_test(tc, disabling_an_invalid_descriptor_does_not_hide_pollnval);
     tcase_add_test(tc, selector_keeps_more_than_1024_registrations);
     tcase_add_test(tc, destroy_from_a_callback_is_deferred_until_the_call_returns);
+    tcase_add_test(tc, growth_during_read_keeps_the_same_registration_write_handler_valid);
+    tcase_add_test(tc, destroy_runs_each_handle_close_once_when_one_unregisters_another);
+    tcase_add_test(tc, each_ready_registration_gets_one_callback_per_event_kind_per_iteration);
+    tcase_add_test(tc, hangup_on_a_noop_registration_does_not_spin);
+    tcase_add_test(tc, an_unrepresentable_initial_capacity_is_rejected);
     suite_add_tcase(suite, tc);
     return suite;
 }
