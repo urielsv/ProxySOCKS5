@@ -4,11 +4,13 @@ The Makefile offers five build profiles, and `docker compose` runs a lab: the pr
 
 | Profile | Flags | Purpose |
 |---|---|---|
-| `make release` | `-O2` | Shipping and benchmarks |
+| `make release` | `-O2 -DNDEBUG` | Shipping and benchmarks |
 | `make debug` | `-O0 -g3` | gdb / lldb |
 | `make asan` | `-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer` | Memory errors and undefined behaviour |
 | `make tsan` | `-O1 -g -fsanitize=thread` | The resolver pool (ADR-0004) |
-| `make profile` | `-O2 -g -fno-omit-frame-pointer` | perf, flamegraphs, Instruments |
+| `make profile` | `-O2 -g -fno-omit-frame-pointer -DNDEBUG` | perf, flamegraphs, Instruments |
+
+Release and profile define `NDEBUG`, so profiling measures the shipped binary: asserts guard only preconditions no input can reach (0002 design, error handling), the release-profile buffer test proves the `size_t` bounds checks hold without asserts (0002 criterion 6), and `parser_definition_valid` stays a debug-only assertion.
 
 The lab (`make lab PROFILE=asan`, `make lab-down`, `make lab-tmux`) starts these services on one network:
 
