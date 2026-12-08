@@ -3,6 +3,7 @@
 
 #include "common/buffer.h"
 #include "common/cli.h"
+#include "common/log.h"
 #include "common/netutil.h"
 #include "common/parser.h"
 
