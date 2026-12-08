@@ -1,8 +1,11 @@
-/* C-001: exercise both public headers in separate translation units. */
+/* C-001: exercise public headers in separate translation units. */
 #include "common/util.h"
 
 #include "common/buffer.h"
+#include "common/cli.h"
 #include "common/log.h"
+#include "common/netutil.h"
+#include "common/parser.h"
 
 #include <stdlib.h>
 
