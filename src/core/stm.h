@@ -7,7 +7,13 @@
 
 #include <stdbool.h>
 
-struct selector_key;
+/* Ownership: only on_arrival of a transition target may free the owner of the machine; event
+ * handlers, the initial arrival and on_departure must not, because dispatch reads the machine
+ * after them. A self-transition (a handler returning the current state) runs no hooks, so it does
+ * not reset a deadline set by on_arrival. error_state's on_arrival must clear interest or end the
+ * session, otherwise level-triggered poll keeps reporting the same event. */
+
+struct selector_key; /* declaration only: no object in the header */
 
 struct state_definition {
     unsigned state;
@@ -22,11 +28,11 @@ struct state_definition {
 struct state_machine {
     unsigned initial;
     unsigned error_state;
-    unsigned states_count;
+    unsigned states_count; /* a count: valid states are 0 .. states_count - 1 */
     const struct state_definition *states;
-    const struct state_definition *current;
-    bool closed;
-    bool departing;
+    const struct state_definition *current; /* NULL until the first event */
+    bool closed;    /* set by stm_handler_close before it runs on_departure */
+    bool departing; /* true while on_departure runs; events do nothing, close skips the hook */
 };
 
 bool stm_init(struct state_machine *stm);
