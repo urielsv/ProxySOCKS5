@@ -15,7 +15,7 @@ CFLAGS_release := -O2 -DNDEBUG
 CFLAGS_debug   := -O0 -g3
 CFLAGS_asan    := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 CFLAGS_tsan    := -O1 -g -fsanitize=thread
-CFLAGS_profile := -O2 -g -fno-omit-frame-pointer
+CFLAGS_profile := -O2 -g -fno-omit-frame-pointer -DNDEBUG
 LDFLAGS_asan   := -fsanitize=address,undefined
 LDFLAGS_tsan   := -fsanitize=thread
 
