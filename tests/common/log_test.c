@@ -4,7 +4,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -123,6 +125,74 @@ START_TEST(a_line_that_fits_only_without_the_drop_report_is_dropped_too) {
 }
 END_TEST
 
+enum { WRAP_BODY = 161, WRAP_LINE = 201 };
+
+static void emit_numbered(unsigned seq) {
+    char padding[WRAP_BODY - 11 + 1];
+    memset(padding, 'y', sizeof padding - 1);
+    padding[sizeof padding - 1] = '\0';
+    log_emit(LOG_LEVEL_INFO, "line %05u %s", seq, padding);
+}
+
+/* Criteria 26, 27 (NFR-007, NFR-021) */
+START_TEST(odd_lines_wrapping_the_ring_arrive_whole_and_in_order) {
+    int fds[2];
+    open_ring_pipe(fds);
+    unsigned emitted = 0;
+    while ((emitted + 1) * WRAP_LINE <= LOG_RING_SIZE) {
+        emit_numbered(emitted++);
+    }
+    size_t used = drain_into(fds[0], output, 0, sizeof output, LOG_RING_SIZE / 2);
+    ck_assert(log_pending());
+    ck_assert_uint_ne(used % WRAP_LINE, 0);
+    /* Refill what the partial drain freed, so the head wraps past the end of the ring. */
+    while ((emitted + 1) * WRAP_LINE - used <= LOG_RING_SIZE) {
+        emit_numbered(emitted++);
+    }
+    used = drain_into(fds[0], output, used, sizeof output, SIZE_MAX);
+    output[used] = '\0';
+
+    ck_assert_uint_eq(used, (size_t)emitted * WRAP_LINE);
+    ck_assert_uint_gt(used, LOG_RING_SIZE);
+    for (unsigned i = 0; i < emitted; i++) {
+        const char *line = output + (size_t)i * WRAP_LINE;
+        char expected[WRAP_LINE];
+        ck_assert_int_eq(snprintf(expected, sizeof expected, "Z socks5d info: line %05u ", i), 27);
+        ck_assert_int_eq(memcmp(line + 23, expected, 27), 0);
+        for (size_t j = 23 + 27; j < WRAP_LINE - 1; j++) {
+            ck_assert_int_eq(line[j], 'y');
+        }
+        ck_assert_int_eq(line[WRAP_LINE - 1], '\n');
+    }
+    log_detach(LOG_DETACH_DISCARD);
+    ck_assert_int_eq(close(fds[0]), 0);
+    ck_assert_int_eq(close(fds[1]), 0);
+    log_init("socks5", STDERR_FILENO);
+}
+END_TEST
+
+/* Criterion 27 (NFR-007) */
+START_TEST(drain_reports_a_closed_reader_until_the_ring_is_discarded) {
+    struct sigaction ignore = {.sa_handler = SIG_IGN}, previous;
+    ck_assert_int_eq(sigemptyset(&ignore.sa_mask), 0);
+    ck_assert_int_eq(sigaction(SIGPIPE, &ignore, &previous), 0);
+    int fds[2];
+    open_ring_pipe(fds);
+    ck_assert_int_eq(log_drain(), LOG_DRAIN_EMPTY);
+    log_emit(LOG_LEVEL_INFO, "never read");
+    ck_assert_int_eq(close(fds[0]), 0);
+    ck_assert_int_eq(log_drain(), LOG_DRAIN_ERROR);
+    ck_assert_int_eq(log_drain(), LOG_DRAIN_ERROR);
+    ck_assert(log_pending());
+    log_detach(LOG_DETACH_DISCARD);
+    ck_assert(!log_pending());
+    ck_assert_int_eq(log_drain(), LOG_DRAIN_EMPTY);
+    ck_assert_int_eq(close(fds[1]), 0);
+    ck_assert_int_eq(sigaction(SIGPIPE, &previous, NULL), 0);
+    log_init("socks5", STDERR_FILENO);
+}
+END_TEST
+
 START_TEST(level_names_are_exact) {
     enum log_level level = LOG_LEVEL_WARN;
     ck_assert(!log_level_parse("INFO", &level));
@@ -146,6 +216,8 @@ Suite *test_suite(void) {
     suite_add_tcase(suite, tc);
     TCase *ring = tcase_create("ring");
     tcase_add_test(ring, a_line_that_fits_only_without_the_drop_report_is_dropped_too);
+    tcase_add_test(ring, odd_lines_wrapping_the_ring_arrive_whole_and_in_order);
+    tcase_add_test(ring, drain_reports_a_closed_reader_until_the_ring_is_discarded);
     suite_add_tcase(suite, ring);
     return suite;
 }
