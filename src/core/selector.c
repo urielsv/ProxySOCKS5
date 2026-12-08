@@ -340,7 +340,12 @@ selector_status selector_select(fd_selector s) {
         return SELECTOR_IARGS;
     }
     const size_t length = s->length;
-    if (poll(s->pfds, (nfds_t)length, -1) < 0) {
+    int ready = poll(s->pfds, (nfds_t)length, -1);
+    if (ready < 0 && errno == EINTR) {
+        /* A signal handler's wake byte is already queued; collect it without sleeping. */
+        ready = poll(s->pfds, (nfds_t)length, 0);
+    }
+    if (ready < 0) {
         return errno == EINTR ? SELECTOR_SUCCESS : SELECTOR_IO;
     }
     s->dispatching = true;

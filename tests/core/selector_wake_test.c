@@ -43,7 +43,7 @@ static void *wake_loop(void *context) {
     return NULL;
 }
 
-/* FR-012, NFR-017, ADR-0003 */
+/* FR-012, NFR-017, ADR-0003, criterion 41: one select runs the handler, even after EINTR. */
 START_TEST(wake_from_a_worker_or_signal_runs_callback_on_the_loop) {
     fd_selector s = selector_new(0);
     ck_assert_ptr_nonnull(s);
@@ -62,9 +62,6 @@ START_TEST(wake_from_a_worker_or_signal_runs_callback_on_the_loop) {
         void *result;
         ck_assert_int_eq(pthread_join(worker, &result), 0);
         ck_assert_ptr_null(result);
-        if (ctx.calls == iteration) {
-            ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
-        }
         ck_assert_uint_eq(ctx.calls, iteration + 1);
     }
     ck_assert_int_eq(sigaction(SIGUSR1, &old, NULL), 0);

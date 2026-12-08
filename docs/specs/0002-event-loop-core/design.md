@@ -390,7 +390,7 @@ struct fdselector {
 - **Unregister.** Call `handle_close` once, clear the slot, bump `gen`, set `pfds[pidx].fd = -1` and `pgen[pidx] = UINT32_MAX`, and mark the array dirty. During dispatch nothing is moved; `selector_select` compacts dirty entries (swap with the last, fixing `pidx`) after the dispatch and timeout passes.
 - **One iteration.**
   1. Timeout = nearest `deadline_ms - now_ms`, clamped to `[0, INT_MAX]`, or `-1` when no deadline is set. The scan is O(n), the same order as `poll` itself.
-  2. `poll(pfds, pfds_len, timeout)`. `EINTR` returns `SELECTOR_SUCCESS`; other errors return `SELECTOR_IO`.
+  2. `poll(pfds, pfds_len, timeout)`. On `EINTR`, poll once more with timeout 0 so a wake byte written by the interrupting signal handler is dispatched in this call; a second `EINTR` returns `SELECTOR_SUCCESS`; other errors return `SELECTOR_IO`.
   3. Refresh `now_ms`. Dispatch over `i < len_at_poll`, re-reading `pfds[i]` and `slots[fd]` after every callback, and skipping the entry when `pgen[i] != slots[fd].gen`. Order per entry: `POLLNVAL` → log and unregister; read (`POLLIN|POLLHUP|POLLERR` with `OP_READ`); then write (`POLLOUT|POLLERR|POLLHUP` with `OP_WRITE`, generation and interest re-checked). `POLLHUP|POLLERR` with only `OP_WRITE` goes to the write handler.
   4. Fire deadlines: for each live entry with `0 < deadline_ms <= now_ms`, clear the deadline, then call `handle_timeout`.
   5. Compact if dirty.
@@ -454,7 +454,7 @@ A byte ring of `LOG_RING_SIZE` with head and tail. `log_emit` in ring mode appen
 | `selector_register`: growth `realloc` fails | `SELECTOR_ENOMEM` | Old tables untouched; caller closes its fd |
 | `selector_register`: fd < 0 / registered / handler missing for interest | `SELECTOR_IARGS` / `SELECTOR_FDINUSE` / `SELECTOR_IARGS` | Nothing changed |
 | Calls on an unregistered or out-of-range fd | `SELECTOR_NOTREG` | Nothing touched |
-| `poll` → `EINTR` | `SELECTOR_SUCCESS`, no dispatch | — |
+| `poll` → `EINTR` | Poll again with timeout 0 and dispatch; `SELECTOR_SUCCESS`, no dispatch, if that is interrupted too | — |
 | `poll` → other error (`ENOMEM`, `EINVAL`) | `SELECTOR_IO` | Caller (main) logs and shuts down |
 | `POLLNVAL` on one registration | Logged at error | Unregistered; other registrations unaffected |
 | Self-pipe write → `EAGAIN` | Ignored | A wake is already pending |
