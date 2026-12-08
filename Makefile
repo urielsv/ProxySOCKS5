@@ -15,7 +15,7 @@ CFLAGS_release := -O2 -DNDEBUG
 CFLAGS_debug   := -O0 -g3
 CFLAGS_asan    := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 CFLAGS_tsan    := -O1 -g -fsanitize=thread
-CFLAGS_profile := -O2 -g -fno-omit-frame-pointer
+CFLAGS_profile := -O2 -g -fno-omit-frame-pointer -DNDEBUG
 LDFLAGS_asan   := -fsanitize=address,undefined
 LDFLAGS_tsan   := -fsanitize=thread
 
@@ -47,8 +47,10 @@ CORE_SRCS   := $(wildcard src/common/*.c src/core/*.c)
 SERVER_SRCS := $(wildcard src/server/*/*.c)
 CLIENT_SRCS := $(filter-out src/client/main.c,$(wildcard src/client/*.c))
 DERIVED_SRCS := src/common/buffer.c src/common/buffer.h src/common/util.h \
+                src/common/parser.c src/common/parser.h \
                 src/common/netutil.c src/common/netutil.h \
-                tests/common/buffer_test.c tests/common/netutil_test.c
+                tests/common/buffer_test.c tests/common/parser_test.c \
+                tests/common/netutil_test.c
 
 LINK_OBJS := $(B)/tests/core/link_a.o $(B)/tests/core/link_b.o
 LINK_BIN  := $(B)/tests/core/link_test
