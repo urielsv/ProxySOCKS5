@@ -3,6 +3,7 @@
 #include "support/test_main.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -64,6 +65,75 @@ START_TEST(deadlines_wake_poll_even_with_no_io_interest_and_fire_once) {
     ck_assert_int_eq(close(b[1]), 0);
     ck_assert_int_eq(close(c[0]), 0);
     ck_assert_int_eq(close(c[1]), 0);
+}
+END_TEST
+
+struct rearm_on_wake {
+    fd_selector s;
+    int fd;
+};
+
+static void rearm_from_wake(void *data) {
+    const struct rearm_on_wake *ctx = data;
+    ck_assert_int_eq(selector_set_timeout(ctx->s, ctx->fd, 1000), SELECTOR_SUCCESS);
+}
+
+static int64_t elapsed_ms(const struct timespec *start) {
+    struct timespec now;
+    ck_assert_int_eq(clock_gettime(CLOCK_MONOTONIC, &now), 0);
+    return (int64_t)(now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
+}
+
+/* NFR-008, ADR-0004, ADR-0021: a resolver result that arrives with the RESOLVING deadline already
+ * past re-arms the next phase's deadline from the wake handler, so the stale timeout never fires.
+ */
+START_TEST(a_wake_that_rearms_an_expired_deadline_suppresses_its_timeout) {
+    fd_selector s = selector_new(0);
+    int fds[2];
+    struct deadlines events = {0};
+    const fd_handler timer = {.handle_timeout = expire};
+    ck_assert_ptr_nonnull(s);
+    ck_assert_int_eq(pipe(fds), 0);
+    ck_assert_int_eq(selector_register(s, fds[0], &timer, OP_NOOP, &events, NULL),
+                     SELECTOR_SUCCESS);
+    struct rearm_on_wake ctx = {.s = s, .fd = fds[0]};
+    ck_assert_int_eq(selector_set_wake_handler(s, rearm_from_wake, &ctx), SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_set_timeout(s, fds[0], 1), SELECTOR_SUCCESS);
+    const struct timespec pause = {.tv_nsec = 20 * 1000000};
+    ck_assert_int_eq(nanosleep(&pause, NULL), 0);
+    selector_wake(s);
+    ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+    ck_assert_uint_eq(events.count, 0);
+    selector_destroy(s);
+    ck_assert_int_eq(close(fds[0]), 0);
+    ck_assert_int_eq(close(fds[1]), 0);
+}
+END_TEST
+
+/* NFR-008: the poll timeout rounds up, so a deadline never fires before its delay. */
+START_TEST(a_deadline_never_fires_early) {
+    fd_selector s = selector_new(0);
+    int fds[2];
+    struct deadlines events = {0};
+    const fd_handler timer = {.handle_timeout = expire};
+    ck_assert_ptr_nonnull(s);
+    ck_assert_int_eq(pipe(fds), 0);
+    ck_assert_int_eq(selector_register(s, fds[0], &timer, OP_NOOP, &events, NULL),
+                     SELECTOR_SUCCESS);
+    for (uint32_t delay = 1; delay <= 25; delay += 8) {
+        struct timespec start;
+        ck_assert_int_eq(clock_gettime(CLOCK_MONOTONIC, &start), 0);
+        const size_t before = events.count;
+        ck_assert_int_eq(selector_set_timeout(s, fds[0], delay), SELECTOR_SUCCESS);
+        while (events.count == before) {
+            ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+        }
+        ck_assert_int_ge(elapsed_ms(&start), (int64_t)delay);
+        events.count = 0;
+    }
+    selector_destroy(s);
+    ck_assert_int_eq(close(fds[0]), 0);
+    ck_assert_int_eq(close(fds[1]), 0);
 }
 END_TEST
 
@@ -141,6 +211,8 @@ Suite *test_suite(void) {
     TCase *tc = tcase_create("timeouts");
     tcase_add_test(tc, deadlines_wake_poll_even_with_no_io_interest_and_fire_once);
     tcase_add_test(tc, io_dispatch_can_replace_an_expired_deadline_before_timeout_dispatch);
+    tcase_add_test(tc, a_wake_that_rearms_an_expired_deadline_suppresses_its_timeout);
+    tcase_add_test(tc, a_deadline_never_fires_early);
     tcase_add_test(tc, without_deadlines_one_poll_waits_until_io_is_ready);
     suite_add_tcase(suite, tc);
     return suite;
