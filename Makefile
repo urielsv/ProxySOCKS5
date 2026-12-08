@@ -15,7 +15,7 @@ CFLAGS_release := -O2 -DNDEBUG
 CFLAGS_debug   := -O0 -g3
 CFLAGS_asan    := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 CFLAGS_tsan    := -O1 -g -fsanitize=thread
-CFLAGS_profile := -O2 -g -fno-omit-frame-pointer
+CFLAGS_profile := -O2 -g -fno-omit-frame-pointer -DNDEBUG
 LDFLAGS_asan   := -fsanitize=address,undefined
 LDFLAGS_tsan   := -fsanitize=thread
 
@@ -28,8 +28,8 @@ endif
 # Recursive on purpose: CHECK_CFLAGS is appended only for test objects and
 # must not run pkg-config while `make all` is reading this file.
 ALL_CPPFLAGS = -D_POSIX_C_SOURCE=200809L -Isrc $(CPPFLAGS)
-ALL_CFLAGS   = -std=c11 -pedantic -Wall -Wextra -Werror $(CFLAGS_$(PROFILE)) $(CFLAGS)
-ALL_LDFLAGS  = $(LDFLAGS_$(PROFILE)) $(LDFLAGS)
+ALL_CFLAGS   = -std=c11 -pedantic -Wall -Wextra -Werror $(CFLAGS_$(PROFILE)) -pthread $(CFLAGS)
+ALL_LDFLAGS  = $(LDFLAGS_$(PROFILE)) -pthread $(LDFLAGS)
 DEPFLAGS     := -MMD -MP
 
 ifeq ($(PROFILE),asan)
@@ -47,8 +47,12 @@ CORE_SRCS   := $(wildcard src/common/*.c src/core/*.c)
 SERVER_SRCS := $(wildcard src/server/*/*.c)
 CLIENT_SRCS := $(filter-out src/client/main.c,$(wildcard src/client/*.c))
 DERIVED_SRCS := src/common/buffer.c src/common/buffer.h src/common/util.h \
-                tests/common/buffer_test.c tests/core/selector_test.c \
-                src/core/selector.c src/core/selector.h
+                src/common/parser.c src/common/parser.h \
+                src/common/netutil.c src/common/netutil.h \
+                src/common/cli.c src/common/cli.h \
+                src/core/selector.c src/core/selector.h \
+                tests/common/buffer_test.c tests/common/parser_test.c \
+                tests/common/netutil_test.c tests/core/selector_test.c
 
 LINK_OBJS := $(B)/tests/core/link_a.o $(B)/tests/core/link_b.o
 LINK_BIN  := $(B)/tests/core/link_test

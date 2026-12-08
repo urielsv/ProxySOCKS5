@@ -51,6 +51,31 @@ START_TEST(invalid_storage_clears_all_pointers) {
 }
 END_TEST
 
+/* NFR-003 criterion 4: the audit's NULL + 0 case must not do pointer arithmetic. */
+START_TEST(null_storage_of_size_zero_is_rejected) {
+    uint8_t storage;
+    size_t count;
+    buffer b;
+
+    ck_assert(buffer_init(&b, 1, &storage));
+    ck_assert(!buffer_init(&b, 0, NULL));
+    ck_assert_ptr_null(b.data);
+    ck_assert_ptr_null(b.limit);
+    ck_assert_ptr_null(b.read);
+    ck_assert_ptr_null(b.write);
+    ck_assert_ptr_null(buffer_write_ptr(&b, &count));
+    ck_assert_uint_eq(count, 0);
+    ck_assert_ptr_null(buffer_read_ptr(&b, &count));
+    ck_assert_uint_eq(count, 0);
+    ck_assert(!buffer_can_write(&b));
+    ck_assert(!buffer_can_read(&b));
+    ck_assert(!buffer_write_adv(&b, 0));
+    ck_assert(!buffer_read_adv(&b, 0));
+    ck_assert(!buffer_write(&b, 0));
+    ck_assert(!buffer_read(&b, &storage));
+}
+END_TEST
+
 START_TEST(full_and_empty_are_distinct_from_a_zero_byte) {
     uint8_t storage;
     uint8_t out = 42;
@@ -153,7 +178,7 @@ START_TEST(partial_reads_and_writes_resume_in_order) {
     ck_assert(buffer_write_adv(&b, 4));
     for (size_t i = 0; i < 3; i++) {
         ck_assert(buffer_read(&b, &out));
-        ck_assert_uint_eq(out, (uint8_t) "HOL"[i]);
+        ck_assert_uint_eq(out, (uint8_t)"HOL"[i]);
     }
     region = buffer_write_ptr(&b, &count);
     ck_assert_uint_eq(count, 2);
@@ -181,6 +206,7 @@ Suite *test_suite(void) {
     TCase *boundaries = tcase_create("boundaries");
     tcase_add_test(boundaries, advance_rejects_counts_past_the_available_span);
     tcase_add_test(boundaries, invalid_storage_clears_all_pointers);
+    tcase_add_test(boundaries, null_storage_of_size_zero_is_rejected);
     tcase_add_test(boundaries, full_and_empty_are_distinct_from_a_zero_byte);
     tcase_add_test(boundaries, compaction_preserves_unread_bytes_and_reclaims_space);
     tcase_add_test(boundaries, compaction_normalizes_an_empty_span_away_from_the_start);

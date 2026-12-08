@@ -367,7 +367,7 @@ lab-tmux: lab
 | `callgrind.sh` | `valgrind --tool=callgrind --callgrind-out-file=callgrind.out` | `callgrind_annotate callgrind.out > callgrind.txt` |
 | `heaptrack.sh [--attach PID]` | `heaptrack -o heaptrack.out` (or `-p PID`) | `heaptrack_print heaptrack.out.* > heaptrack.txt` |
 
-All require the `profile` build (`-O2 -g -fno-omit-frame-pointer`, ADR-0016) and refuse another profile unless `ALLOW_PROFILE=1`. Inside the lab they run as `docker compose --profile profile run profile tools/profile/perf.sh --attach $(pidof socks5d)`.
+All require the `profile` build (`-O2 -g -fno-omit-frame-pointer -DNDEBUG`, ADR-0016) and refuse another profile unless `ALLOW_PROFILE=1`. Inside the lab they run as `docker compose --profile profile run profile tools/profile/perf.sh --attach $(pidof socks5d)`.
 
 ## Failure handling
 
