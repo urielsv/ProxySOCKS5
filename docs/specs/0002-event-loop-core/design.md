@@ -344,7 +344,7 @@ enum resolver_status resolver_take(struct resolver *r, resolver_job_id id, struc
 enum resolver_status resolver_cancel(struct resolver *r, resolver_job_id id);
 ```
 
-`resolver_new` installs its drain function with `selector_set_wake_handler`, so a selector has at most one resolver. `socks5ctl` never creates one (ADR-0020). The defaults are starting points; 0006's stress runs set the final values (ADR-0004). Workers and the main program link with `-pthread` (0001 Makefile).
+`resolver_new` installs its drain function with `selector_set_wake_handler`, so a selector has at most one resolver. Every `resolver_*` function is loop-thread only. `resolver_destroy` called from `handle_block` is deferred until the drain unwinds, so that callback must not destroy the selector. `socks5ctl` never creates one (ADR-0020). The defaults are starting points; 0006's stress runs set the final values (ADR-0004). Workers and the main program link with `-pthread` (0001 Makefile).
 
 ### `core/logsink`
 

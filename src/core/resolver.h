@@ -43,8 +43,11 @@ struct resolver_result {
     uint32_t latency_ms;
 };
 
-/* Call on the selector thread. Destroy the resolver before its selector. */
+/* Every function here runs on the selector thread only; drain and deferred-destroy state is
+ * unlocked. Destroy the resolver before its selector. */
 struct resolver *resolver_new(fd_selector s, const struct resolver_config *cfg);
+/* Inside handle_block the destroy is deferred until the drain unwinds, so that callback must not
+ * destroy the selector. */
 void resolver_destroy(struct resolver *r);
 enum resolver_status resolver_submit(struct resolver *r, const char *host, uint16_t port,
                                      selector_id owner, resolver_job_id *out);
