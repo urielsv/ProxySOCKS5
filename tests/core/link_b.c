@@ -1,0 +1,10 @@
+/* C-001: exercise both public headers in separate translation units. */
+#include "common/buffer.h"
+
+#include "common/util.h"
+
+bool link_b_buffer_usable(void) {
+    buffer b;
+    uint8_t storage[1];
+    return buffer_init(&b, ARRAY_LEN(storage), storage) && buffer_can_write(&b);
+}
