@@ -153,7 +153,7 @@ START_TEST(partial_reads_and_writes_resume_in_order) {
     ck_assert(buffer_write_adv(&b, 4));
     for (size_t i = 0; i < 3; i++) {
         ck_assert(buffer_read(&b, &out));
-        ck_assert_uint_eq(out, (uint8_t) "HOL"[i]);
+        ck_assert_uint_eq(out, (uint8_t)"HOL"[i]);
     }
     region = buffer_write_ptr(&b, &count);
     ck_assert_uint_eq(count, 2);
