@@ -437,7 +437,7 @@ Workers are created with every signal blocked (`pthread_sigmask` around `pthread
 
 ### Log ring
 
-A byte ring of `LOG_RING_SIZE` with head and tail. `log_emit` in ring mode appends a whole line or nothing; on failure it increments `dropped`. Before the next line that fits, it appends `... warn: <n> log lines dropped`. The first append into an empty ring calls `notify(ctx)`. `log_drain` writes the contiguous part from the tail, at most `PIPE_BUF` bytes, so a write to a pipe that `poll` reported writable does not block.
+A byte ring of `LOG_RING_SIZE` with head and tail. `log_emit` in ring mode appends a whole line or nothing; on failure it increments `dropped`. While `dropped` is non-zero, a line goes in only together with a `... warn: <n> log lines dropped` line placed before it; when the line fits but the pair does not, that line is dropped and counted too. The notice is formatted only after the line alone is known to fit. The first append into an empty ring calls `notify(ctx)`. `log_drain` writes the contiguous part from the tail, at most `PIPE_BUF` bytes, so a write to a pipe that `poll` reported writable does not block.
 
 ### Ownership
 

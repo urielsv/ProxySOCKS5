@@ -120,22 +120,32 @@ static size_t format_drop_notice(char *line, const char *fmt, ...) {
     return length;
 }
 
+static void count_drop(void) {
+    if (logger.dropped != SIZE_MAX) {
+        logger.dropped++;
+    }
+}
+
 static void enqueue_line(const char *line, size_t length) {
-    char notice[LOG_LINE_MAX + 1];
-    const size_t notice_len =
-        logger.dropped == 0 ? 0
-                            : format_drop_notice(notice, "%zu log lines dropped", logger.dropped);
     const size_t available = sizeof logger.ring - logger.used;
     if (length > available) {
-        if (logger.dropped != SIZE_MAX) {
-            logger.dropped++;
-        }
+        count_drop();
         return;
     }
     const bool was_empty = logger.used == 0;
-    if (notice_len != 0 && notice_len <= available - length) {
-        append_line(notice, notice_len);
-        logger.dropped = 0;
+    if (logger.dropped != 0) {
+        char notice[LOG_LINE_MAX + 1];
+        const size_t notice_len =
+            format_drop_notice(notice, "%zu log lines dropped", logger.dropped);
+        /* The line goes in only with its drop report, so no gap passes unreported. */
+        if (notice_len > available - length) {
+            count_drop();
+            return;
+        }
+        if (notice_len != 0) {
+            append_line(notice, notice_len);
+            logger.dropped = 0;
+        }
     }
     append_line(line, length);
     if (was_empty && logger.notify != NULL) {

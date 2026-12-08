@@ -2,6 +2,9 @@
 
 #include "support/test_main.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -42,6 +45,84 @@ START_TEST(direct_output_filters_levels_and_sanitizes_and_truncates_lines) {
 }
 END_TEST
 
+static void open_ring_pipe(int fds[2]) {
+    ck_assert_int_eq(pipe(fds), 0);
+    for (int i = 0; i < 2; i++) {
+        const int flags = fcntl(fds[i], F_GETFL);
+        ck_assert_int_ge(flags, 0);
+        ck_assert_int_eq(fcntl(fds[i], F_SETFL, flags | O_NONBLOCK), 0);
+    }
+    log_init("socks5d", fds[1]);
+    log_attach(NULL, NULL);
+}
+
+static size_t read_available(int fd, char *out, size_t used, size_t size) {
+    ssize_t count;
+    while ((count = read(fd, out + used, size - used)) > 0) {
+        used += (size_t)count;
+        ck_assert_uint_lt(used, size);
+    }
+    ck_assert_int_eq(count, -1);
+    ck_assert(errno == EAGAIN || errno == EWOULDBLOCK);
+    return used;
+}
+
+/* Drains the ring through the pipe, at most `limit` bytes past `used`. */
+static size_t drain_into(int fd, char *out, size_t used, size_t size, size_t limit) {
+    const size_t start = used;
+    while (log_pending() && used - start < limit) {
+        ck_assert_int_ne(log_drain(), LOG_DRAIN_ERROR);
+        used = read_available(fd, out, used, size);
+    }
+    return used;
+}
+
+static size_t count_occurrences(const char *haystack, const char *needle) {
+    size_t count = 0;
+    for (const char *at = haystack; (at = strstr(at, needle)) != NULL; at++) {
+        count++;
+    }
+    return count;
+}
+
+static char output[4 * LOG_RING_SIZE];
+
+/* Criterion 26 (C-005, NFR-021, ADR-0010) */
+START_TEST(a_line_that_fits_only_without_the_drop_report_is_dropped_too) {
+    int fds[2];
+    open_ring_pipe(fds);
+    char large[LOG_LINE_MAX + 100];
+    memset(large, 'x', sizeof large - 1);
+    large[sizeof large - 1] = '\0';
+
+    for (unsigned i = 0; i < LOG_RING_SIZE / LOG_LINE_MAX - 1; i++) {
+        log_emit(LOG_LEVEL_INFO, "%s", large);
+    }
+    size_t used = drain_into(fds[0], output, 0, sizeof output, SIZE_MAX);
+    /* The tail now sits LOG_LINE_MAX bytes before the end, so one drain frees exactly that. */
+    for (unsigned i = 0; i < LOG_RING_SIZE / LOG_LINE_MAX; i++) {
+        log_emit(LOG_LEVEL_INFO, "%s", large);
+    }
+    log_emit(LOG_LEVEL_INFO, "dropped: the ring is full");
+    ck_assert_int_eq(log_drain(), LOG_DRAIN_MORE);
+    log_emit(LOG_LEVEL_INFO, "%s", large);
+    used = drain_into(fds[0], output, used, sizeof output, SIZE_MAX);
+    log_emit(LOG_LEVEL_INFO, "resumed");
+    used = drain_into(fds[0], output, used, sizeof output, SIZE_MAX);
+    output[used] = '\0';
+
+    ck_assert_uint_eq(count_occurrences(output, "...\n"), 2 * (LOG_RING_SIZE / LOG_LINE_MAX) - 1);
+    ck_assert_ptr_null(strstr(output, "dropped: the ring is full"));
+    const char *notice = strstr(output, " socks5d warn: 2 log lines dropped\n");
+    ck_assert_ptr_nonnull(notice);
+    ck_assert_ptr_nonnull(strstr(notice, " socks5d info: resumed\n"));
+    log_detach();
+    ck_assert_int_eq(close(fds[0]), 0);
+    ck_assert_int_eq(close(fds[1]), 0);
+    log_init("socks5", STDERR_FILENO);
+}
+END_TEST
+
 START_TEST(level_names_are_exact) {
     enum log_level level = LOG_LEVEL_WARN;
     ck_assert(!log_level_parse("INFO", &level));
@@ -63,5 +144,8 @@ Suite *test_suite(void) {
     tcase_add_test(tc, direct_output_filters_levels_and_sanitizes_and_truncates_lines);
     tcase_add_test(tc, level_names_are_exact);
     suite_add_tcase(suite, tc);
+    TCase *ring = tcase_create("ring");
+    tcase_add_test(ring, a_line_that_fits_only_without_the_drop_report_is_dropped_too);
+    suite_add_tcase(suite, ring);
     return suite;
 }
