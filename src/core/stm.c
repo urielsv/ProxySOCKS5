@@ -10,6 +10,8 @@
 
 enum event_kind { EVENT_READ, EVENT_WRITE, EVENT_BLOCK, EVENT_TIMEOUT };
 
+static const char *const event_names[] = {"read", "write", "block", "timeout"};
+
 bool stm_init(struct state_machine *stm) {
     if (stm == NULL || stm->states == NULL || stm->initial >= stm->states_count ||
         stm->error_state >= stm->states_count) {
@@ -65,12 +67,12 @@ static unsigned dispatch(struct state_machine *stm, struct selector_key *key,
 
     unsigned next = stm->error_state;
     if (handler == NULL) {
-        log_emit(LOG_LEVEL_ERROR, "state %u has no handler for event %u", old->state,
-                 (unsigned)event);
+        log_emit(LOG_LEVEL_ERROR, "state %u has no %s handler", old->state, event_names[event]);
     } else {
         next = handler(key);
         if (next >= stm->states_count) {
-            log_emit(LOG_LEVEL_ERROR, "state %u returned invalid state %u", old->state, next);
+            log_emit(LOG_LEVEL_ERROR, "state %u returned invalid state %u on %s", old->state, next,
+                     event_names[event]);
             next = stm->error_state;
         }
     }

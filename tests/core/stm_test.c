@@ -4,10 +4,13 @@
 
 #include "core/stm.h"
 
+#include "common/log.h"
 #include "core/selector.h"
 #include "support/test_main.h"
 
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 struct trace {
     unsigned values[8];
@@ -88,6 +91,39 @@ START_TEST(missing_handlers_enter_the_error_state_and_close_before_arrival_has_n
     ck_assert_uint_eq(trace.values[0], 12);
     ck_assert_uint_eq(trace.values[1], 22);
     ck_assert_uint_eq(trace.values[2], 10);
+}
+END_TEST
+
+/* NFR-006, criterion 47: both error paths log a line naming the state and the event. */
+START_TEST(error_transitions_log_the_state_and_event) {
+    int fds[2];
+    ck_assert_int_eq(pipe(fds), 0);
+    const enum log_level saved_level = log_get_level();
+    log_init("stm_test", fds[1]);
+
+    struct trace trace = {0};
+    struct selector_key key = {.data = &trace};
+    struct state_machine stm = {
+        .initial = 1, .error_state = 0, .states_count = 3, .states = states};
+    ck_assert(stm_init(&stm));
+    ck_assert_uint_eq(stm_handler_timeout(&stm, &key), 0);
+    ck_assert_uint_eq(stm_handler_block(&stm, &key), 0);
+
+    log_init("socks5", STDERR_FILENO);
+    log_set_level(saved_level);
+    ck_assert_int_eq(close(fds[1]), 0);
+    char output[2 * LOG_LINE_MAX + 1];
+    size_t used = 0;
+    ssize_t count;
+    while ((count = read(fds[0], output + used, sizeof output - 1 - used)) > 0) {
+        used += (size_t)count;
+    }
+    ck_assert_int_eq(count, 0);
+    ck_assert_int_eq(close(fds[0]), 0);
+    output[used] = '\0';
+    ck_assert_ptr_nonnull(
+        strstr(output, "stm_test error: state 1 returned invalid state 3 on timeout\n"));
+    ck_assert_ptr_nonnull(strstr(output, "stm_test error: state 0 has no block handler\n"));
 }
 END_TEST
 
@@ -174,6 +210,7 @@ Suite *test_suite(void) {
     TCase *tc = tcase_create("transitions");
     tcase_add_test(tc, initial_arrival_transition_timeout_and_close_follow_event_order);
     tcase_add_test(tc, missing_handlers_enter_the_error_state_and_close_before_arrival_has_no_hook);
+    tcase_add_test(tc, error_transitions_log_the_state_and_event);
     tcase_add_test(tc, invalid_state_definitions_are_rejected);
     tcase_add_test(tc, closing_during_departure_does_not_repeat_the_hook);
     tcase_add_test(tc, terminal_arrival_can_dispose_the_owner);
