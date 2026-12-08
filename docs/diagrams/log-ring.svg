@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 548" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="log-ring-title log-ring-desc" id="log-ring-root">
+        <title id="log-ring-title">Operational log ring and its drain</title>
+        <desc id="log-ring-desc">Data flow from log_emit into a 16 KiB ring of whole lines, a notify that arms OP_WRITE on the logsink registration, and drains of at most PIPE_BUF bytes from the tail to stderr, with a strip showing how used bytes wrap around the end of the ring.</desc>
+        <defs>
+      <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
+      #log-ring-root { --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-accent:  #bf4520;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace; }
+      #log-ring-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #log-ring-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#log-ring-root .diagram-container { overflow-x: visible; }
+}</style>
+          <marker id="log-ring-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="log-ring-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+          <marker id="log-ring-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+          <marker id="log-ring-arrow-open" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polyline points="0 0, 8 3, 0 6" fill="none" stroke="#4f5d75" stroke-width="1.2"/></marker>
+        </defs>
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+<text x="40" y="40" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start" letter-spacing="0.14em">RING MODE, WHILE THE LOOP RUNS</text>
+<path d="M 120 112 L 120 80 Q 120 72 128 72 L 808 72 Q 816 72 816 80 L 816 112" fill="none" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#log-ring-arrow)"/>
+<rect x="432.0" y="52" width="72" height="12" rx="2" fill="#f5f5f5"/>
+<text x="468" y="61" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">DIRECT MODE</text>
+<line x1="200" y1="144.0" x2="280" y2="144.0" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#log-ring-arrow)"/>
+<rect x="204.0" y="124.0" width="72" height="12" rx="2" fill="#f5f5f5"/>
+<text x="240" y="133.0" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">APPEND LINE</text>
+<line x1="440" y1="132.0" x2="520" y2="132.0" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#log-ring-arrow-open)"/>
+<rect x="458.0" y="112.0" width="44" height="12" rx="2" fill="#f5f5f5"/>
+<text x="480" y="121.0" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NOTIFY</text>
+<line x1="520" y1="156.0" x2="440" y2="156.0" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#log-ring-arrow)"/>
+<rect x="448.0" y="164.0" width="64" height="12" rx="2" fill="#f5f5f5"/>
+<text x="480" y="173.0" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">LOG_DRAIN</text>
+<line x1="680" y1="144.0" x2="760" y2="144.0" stroke="#bf4520" stroke-width="1.4" marker-end="url(#log-ring-arrow-accent)"/>
+<rect x="684.0" y="124.0" width="72" height="12" rx="2" fill="#f5f5f5"/>
+<text x="720" y="133.0" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">&lt;= PIPE_BUF</text>
+<rect x="40" y="112" width="160" height="64" rx="6" fill="#f5f5f5"/>
+<rect x="40" y="112" width="160" height="64" rx="6" fill="#4f5d75" stroke="#5a6580" stroke-width="1" fill-opacity="0.10"/>
+<rect x="48" y="118" width="20" height="12" rx="2" fill="none" stroke="#5a6580" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="58.0" y="127" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">IN</text>
+<text x="120.0" y="147.0" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">log_emit</text>
+<text x="120.0" y="162.0" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">loop thread callers</text>
+<rect x="280" y="112" width="160" height="64" rx="6" fill="#f5f5f5"/>
+<rect x="280" y="112" width="160" height="64" rx="6" fill="#bf4520" stroke="#bf4520" stroke-width="1" fill-opacity="0.08"/>
+<rect x="288" y="118" width="28" height="12" rx="2" fill="none" stroke="#bf4520" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="302.0" y="127" fill="#bf4520" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">RING</text>
+<text x="360.0" y="147.0" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Ring, 16 KiB</text>
+<text x="360.0" y="162.0" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">whole lines or drop</text>
+<rect x="520" y="112" width="160" height="64" rx="6" fill="#f5f5f5"/>
+<rect x="520" y="112" width="160" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<rect x="528" y="118" width="20" height="12" rx="2" fill="none" stroke="#2d3142" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="538.0" y="127" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">FD</text>
+<text x="600.0" y="147.0" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">logsink</text>
+<text x="600.0" y="162.0" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">OP_NOOP / OP_WRITE</text>
+<rect x="760" y="112" width="160" height="64" rx="6" fill="#f5f5f5"/>
+<rect x="760" y="112" width="160" height="64" rx="6" fill="#2d3142" stroke="rgba(45,49,66,0.30)" stroke-width="1" fill-opacity="0.03"/>
+<rect x="768" y="118" width="24" height="12" rx="2" fill="none" stroke="#5a6580" stroke-opacity="0.45" stroke-width="0.8"/>
+<text x="780.0" y="127" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">EXT</text>
+<text x="840.0" y="147.0" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">stderr</text>
+<text x="840.0" y="162.0" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">pipe, tty or file</text>
+<text x="40" y="268" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start" letter-spacing="0.14em">RING LAYOUT WHEN THE USED BYTES WRAP</text>
+<path d="M 880 340.0 L 896 340.0 Q 904 340.0 904 348.0 L 904 440 Q 904 448 896 448 L 64 448 Q 56 448 56 440 L 56 348.0 Q 56 340.0 64 340.0 L 80 340.0" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#log-ring-arrow)"/>
+<rect x="440.0" y="428" width="80" height="12" rx="2" fill="#f5f5f5"/>
+<text x="480" y="437" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">APPEND WRAPS</text>
+<rect x="80" y="316" width="160" height="48" fill="#2d3142" stroke="#4f5d75" stroke-width="1" fill-opacity="0.05"/>
+<text x="160.0" y="344" fill="#2d3142" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">line 3, line 4</text>
+<rect x="240" y="316" width="320" height="48" fill="#ffffff" stroke="#4f5d75" stroke-width="1"/>
+<text x="400.0" y="344" fill="#4f5d75" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">free</text>
+<rect x="560" y="316" width="320" height="48" fill="#2d3142" stroke="#4f5d75" stroke-width="1" fill-opacity="0.05"/>
+<text x="720.0" y="344" fill="#2d3142" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">line 1, line 2</text>
+<line x1="80" y1="304" x2="80" y2="316" stroke="#2d3142" stroke-width="1"/>
+<text x="80" y="298" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">0</text>
+<line x1="240" y1="304" x2="240" y2="316" stroke="#2d3142" stroke-width="1"/>
+<text x="240" y="298" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">HEAD</text>
+<line x1="560" y1="304" x2="560" y2="316" stroke="#2d3142" stroke-width="1"/>
+<text x="560" y="298" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">TAIL</text>
+<line x1="880" y1="304" x2="880" y2="316" stroke="#2d3142" stroke-width="1"/>
+<text x="880" y="298" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">16384</text>
+<path d="M 560 380 L 560 388 L 720 388 L 720 380" fill="none" stroke="#bf4520" stroke-width="1.2"/>
+<text x="640" y="404" fill="#bf4520" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">one log_drain: tail to limit, &lt;= PIPE_BUF</text>
+<text x="40" y="500" fill="#2d3142" font-size="14" font-style="italic" font-family="'Instrument Serif', 'Noto Serif', serif" text-anchor="start">head = (tail + used) mod 16384. A drain writes only the contiguous span from the tail;</text>
+<text x="40" y="518" fill="#2d3142" font-size="14" font-style="italic" font-family="'Instrument Serif', 'Noto Serif', serif" text-anchor="start">the wrapped part goes out on a later POLLOUT.</text>
+      </svg>
