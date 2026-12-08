@@ -49,6 +49,7 @@ CLIENT_SRCS := $(filter-out src/client/main.c,$(wildcard src/client/*.c))
 DERIVED_SRCS := src/common/buffer.c src/common/buffer.h src/common/util.h \
                 src/common/parser.c src/common/parser.h \
                 src/common/netutil.c src/common/netutil.h \
+                src/common/cli.c src/common/cli.h \
                 tests/common/buffer_test.c tests/common/parser_test.c \
                 tests/common/netutil_test.c
 

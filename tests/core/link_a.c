@@ -2,6 +2,7 @@
 #include "common/util.h"
 
 #include "common/buffer.h"
+#include "common/cli.h"
 #include "common/netutil.h"
 #include "common/parser.h"
 
