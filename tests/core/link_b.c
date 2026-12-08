@@ -1,6 +1,7 @@
 /* C-001: exercise public headers in separate translation units. */
 #include "common/buffer.h"
 
+#include "common/netutil.h"
 #include "common/parser.h"
 #include "common/util.h"
 
