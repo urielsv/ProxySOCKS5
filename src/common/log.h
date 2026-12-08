@@ -18,6 +18,7 @@ enum log_detach_mode { LOG_DETACH_FLUSH, LOG_DETACH_DISCARD };
 #define LOG_PRINTF(f, a)
 #endif
 
+/* Sanitises and keeps at most 32 bytes of program; resets the level to info. */
 void log_init(const char *program, int fd);
 void log_set_level(enum log_level level);
 enum log_level log_get_level(void);

@@ -45,14 +45,25 @@ typedef struct fd_handler {
 
 const char *selector_error(selector_status st);
 fd_selector selector_new(size_t initial_capacity);
-/* Call outside callbacks. Caller descriptors belong to their handlers. */
+/* From a callback, destruction is deferred until the outermost selector call returns; do not use s
+ * after that. Caller descriptors belong to their handlers. */
 void selector_destroy(fd_selector s);
 selector_status selector_register(fd_selector s, int fd, const fd_handler *h, fd_interest interest,
                                   void *data, selector_id *id_out);
 selector_status selector_unregister_fd(fd_selector s, int fd);
 selector_status selector_set_interest(fd_selector s, int fd, fd_interest interest);
 selector_status selector_set_interest_key(struct selector_key *key, fd_interest interest);
+/* A delay of zero clears the deadline. */
+selector_status selector_set_timeout(fd_selector s, int fd, uint32_t ms);
 selector_status selector_select(fd_selector s);
+/* Only wake is safe across threads and from a signal handler.
+ * A wake from a handler that interrupts poll is processed in the same call.
+ * Every producer (thread or signal handler) must stop before selector_destroy closes the pipe. */
+void selector_wake(fd_selector s);
+/* SELECTOR_IARGS when a handler is already set; pass NULL first to replace it. */
+selector_status selector_set_wake_handler(fd_selector s, void (*fn)(void *ctx), void *ctx);
+/* SELECTOR_STALE for an old generation, SELECTOR_IARGS when handle_block is NULL. */
+selector_status selector_notify_block(fd_selector s, selector_id id);
 size_t selector_count(const fd_selector s);
 int selector_fd_set_nio(int fd);
 

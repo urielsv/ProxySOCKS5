@@ -8,11 +8,14 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
 
 struct slot {
     const fd_handler *handler;
@@ -20,6 +23,7 @@ struct slot {
     uint32_t gen;
     fd_interest interest;
     size_t index;
+    int64_t deadline_ns;
 };
 
 struct fdselector {
@@ -28,7 +32,11 @@ struct fdselector {
     struct pollfd *pfds;
     selector_id *ids;
     size_t length, capacity, count;
-    bool dispatching, destroying, dirty;
+    unsigned depth; /* dispatch passes and handle_close calls in progress */
+    bool dispatching, destroying, destroy_requested, dirty;
+    int wake_r, wake_w;
+    void (*wake_handler)(void *);
+    void *wake_context;
 };
 
 static size_t next_capacity(size_t current, size_t needed, size_t limit) {
@@ -138,24 +146,70 @@ const char *selector_error(selector_status st) {
     return (unsigned)st < sizeof errors / sizeof errors[0] ? errors[st] : "unknown selector status";
 }
 
+static void drain_wake(struct selector_key *key) {
+    fd_selector s = key->s;
+    char bytes[1024];
+    size_t remaining = 65536;
+    /* Bound each dispatch even if workers keep writing while the pipe drains. */
+    while (remaining != 0) {
+        const ssize_t count = read(key->fd, bytes, sizeof bytes);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            log_emit(LOG_LEVEL_WARN, "could not drain selector wake pipe: errno %d", errno);
+        }
+        if (count <= 0) {
+            break;
+        }
+        remaining = (size_t)count >= remaining ? 0 : remaining - (size_t)count;
+    }
+    if (s->wake_handler != NULL) {
+        s->wake_handler(s->wake_context);
+    }
+}
+
+static const fd_handler wake_fd_handler = {.handle_read = drain_wake};
+
+static bool configure_pipe_end(int fd) {
+    return selector_fd_set_nio(fd) == 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
+}
+
 fd_selector selector_new(size_t initial_capacity) {
     fd_selector s = calloc(1, sizeof *s);
-    if (s != NULL && !reserve_slots(s, initial_capacity)) {
-        free(s);
+    if (s == NULL) {
+        return NULL;
+    }
+    s->wake_r = -1;
+    s->wake_w = -1;
+    int ends[2];
+    if (!reserve_slots(s, initial_capacity) || pipe(ends) < 0) {
+        selector_destroy(s);
+        return NULL;
+    }
+    s->wake_r = ends[0];
+    s->wake_w = ends[1];
+    if (!configure_pipe_end(s->wake_r) || !configure_pipe_end(s->wake_w) ||
+        selector_register(s, s->wake_r, &wake_fd_handler, OP_READ, NULL, NULL) !=
+            SELECTOR_SUCCESS) {
+        selector_destroy(s);
         return NULL;
     }
     return s;
 }
 
-void selector_destroy(fd_selector s) {
-    if (s == NULL || s->destroying) {
-        return;
-    }
+static void release(fd_selector s) {
     s->destroying = true;
     for (size_t fd = 0; fd < s->slots_cap; fd++) {
         if (s->slots[fd].handler != NULL) {
             (void)selector_unregister_fd(s, (int)fd);
         }
+    }
+    if (s->wake_w >= 0 && close(s->wake_w) < 0) {
+        log_emit(LOG_LEVEL_WARN, "could not close selector wake writer");
+    }
+    if (s->wake_r >= 0 && close(s->wake_r) < 0) {
+        log_emit(LOG_LEVEL_WARN, "could not close selector wake reader");
     }
     free(s->ids);
     free(s->pfds);
@@ -163,9 +217,29 @@ void selector_destroy(fd_selector s) {
     free(s);
 }
 
+/* Ends a callback scope; true when it ran a deferred destroy and s is gone. */
+static bool leave(fd_selector s) {
+    if (--s->depth == 0 && s->destroy_requested && !s->destroying) {
+        release(s);
+        return true;
+    }
+    return false;
+}
+
+void selector_destroy(fd_selector s) {
+    if (s == NULL || s->destroying) {
+        return;
+    }
+    if (s->depth > 0) {
+        s->destroy_requested = true;
+        return;
+    }
+    release(s);
+}
+
 selector_status selector_register(fd_selector s, int fd, const fd_handler *h, fd_interest interest,
                                   void *data, selector_id *id_out) {
-    if (s == NULL || s->destroying || fd < 0 || h == NULL) {
+    if (s == NULL || s->destroying || s->destroy_requested || fd < 0 || h == NULL) {
         return SELECTOR_IARGS;
     }
     if (find_slot(s, fd) != NULL) {
@@ -221,8 +295,12 @@ selector_status selector_unregister_fd(fd_selector s, int fd) {
     *slot = (struct slot){.gen = slot->gen + 1};
     s->count--;
     s->dirty = true;
+    s->depth++;
     if (close_handler != NULL) {
         close_handler(&key);
+    }
+    if (leave(s)) {
+        return SELECTOR_SUCCESS;
     }
     if (!s->dispatching && !s->destroying && s->dirty) {
         compact(s);
@@ -261,6 +339,7 @@ static void dispatch(fd_selector s, selector_id id, short events) {
         return;
     }
     if (events & POLLNVAL) {
+        /* The caller closed this fd without unregistering; the number may already be reused. */
         log_emit(LOG_LEVEL_ERROR, "poll reported an invalid descriptor %d", id.fd);
         (void)selector_unregister_fd(s, id.fd);
         return;
@@ -274,7 +353,7 @@ static void dispatch(fd_selector s, selector_id id, short events) {
     struct selector_key key = {.s = s, .fd = id.fd, .data = slot->data, .id = id};
     if ((slot->interest & OP_READ) && ((events & POLLIN) || error_or_hangup)) {
         slot->handler->handle_read(&key);
-        if (error_or_hangup) {
+        if (error_or_hangup || s->destroy_requested) {
             return;
         }
     }
@@ -285,22 +364,144 @@ static void dispatch(fd_selector s, selector_id id, short events) {
     }
 }
 
-selector_status selector_select(fd_selector s) {
-    if (s == NULL || s->dispatching || s->destroying) {
+#define NS_PER_MS INT64_C(1000000)
+
+static int64_t monotonic_ns(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
+        return -1;
+    }
+    return (int64_t)now.tv_sec * INT64_C(1000000000) + now.tv_nsec;
+}
+
+selector_status selector_set_timeout(fd_selector s, int fd, uint32_t ms) {
+    if (s == NULL || fd < 0) {
         return SELECTOR_IARGS;
     }
+    struct slot *slot = find_slot(s, fd);
+    if (slot == NULL) {
+        return SELECTOR_NOTREG;
+    }
+    if (ms == 0) {
+        slot->deadline_ns = 0;
+        return SELECTOR_SUCCESS;
+    }
+    if (slot->handler->handle_timeout == NULL) {
+        return SELECTOR_IARGS;
+    }
+    const int64_t now = monotonic_ns();
+    if (now < 0) {
+        return SELECTOR_IO;
+    }
+    slot->deadline_ns = now + (int64_t)ms * NS_PER_MS;
+    return SELECTOR_SUCCESS;
+}
+
+static int poll_timeout(fd_selector s, int64_t now) {
+    int64_t earliest = INT64_MAX;
+    for (size_t i = 0; i < s->length; i++) {
+        const struct slot *slot = find_id(s, s->ids[i]);
+        if (slot != NULL && slot->deadline_ns != 0 && slot->deadline_ns < earliest) {
+            earliest = slot->deadline_ns;
+        }
+    }
+    if (earliest == INT64_MAX) {
+        return -1;
+    }
+    if (earliest <= now) {
+        return 0;
+    }
+    const int64_t ms = (earliest - now - 1) / NS_PER_MS + 1;
+    return ms > INT_MAX ? INT_MAX : (int)ms;
+}
+
+static void dispatch_timeout(fd_selector s, selector_id id, int64_t now) {
+    struct slot *slot = find_id(s, id);
+    if (slot != NULL && slot->deadline_ns != 0 && slot->deadline_ns <= now) {
+        slot->deadline_ns = 0;
+        struct selector_key key = {.s = s, .fd = id.fd, .data = slot->data, .id = id};
+        slot->handler->handle_timeout(&key);
+    }
+}
+
+selector_status selector_select(fd_selector s) {
+    if (s == NULL || s->dispatching || s->destroying || s->destroy_requested) {
+        return SELECTOR_IARGS;
+    }
+    int64_t now = monotonic_ns();
+    if (now < 0) {
+        return SELECTOR_IO;
+    }
     const size_t length = s->length;
-    if (poll(s->pfds, (nfds_t)length, -1) < 0) {
+    int ready = poll(s->pfds, (nfds_t)length, poll_timeout(s, now));
+    if (ready < 0 && errno == EINTR) {
+        /* A signal handler's wake byte is already queued; collect it without sleeping. */
+        ready = poll(s->pfds, (nfds_t)length, 0);
+    }
+    if (ready < 0) {
         return errno == EINTR ? SELECTOR_SUCCESS : SELECTOR_IO;
     }
+    now = monotonic_ns();
+    if (now < 0) {
+        return SELECTOR_IO;
+    }
     s->dispatching = true;
-    for (size_t i = 0; i < length; i++) {
+    s->depth++;
+    for (size_t i = 0; i < length && !s->destroy_requested; i++) {
         dispatch(s, s->ids[i], s->pfds[i].revents);
     }
+    for (size_t i = 0; i < length && !s->destroy_requested; i++) {
+        dispatch_timeout(s, s->ids[i], now);
+    }
     s->dispatching = false;
+    if (leave(s)) {
+        return SELECTOR_SUCCESS;
+    }
     if (s->dirty) {
         compact(s);
     }
+    return SELECTOR_SUCCESS;
+}
+
+void selector_wake(fd_selector s) {
+    if (s == NULL) {
+        return;
+    }
+    const int saved_errno = errno;
+    const char byte = 0;
+    ssize_t written;
+    do {
+        written = write(s->wake_w, &byte, 1);
+    } while (written < 0 && errno == EINTR);
+    /* EAGAIN means a wake is already pending. */
+    errno = saved_errno;
+}
+
+selector_status selector_set_wake_handler(fd_selector s, void (*fn)(void *), void *ctx) {
+    if (s == NULL || s->destroying) {
+        return SELECTOR_IARGS;
+    }
+    if (fn != NULL && s->wake_handler != NULL) {
+        return SELECTOR_IARGS;
+    }
+    s->wake_handler = fn;
+    s->wake_context = ctx;
+    return SELECTOR_SUCCESS;
+}
+
+selector_status selector_notify_block(fd_selector s, selector_id id) {
+    if (s == NULL || s->destroying) {
+        return SELECTOR_IARGS;
+    }
+    struct slot *slot = find_id(s, id);
+    if (slot == NULL) {
+        return SELECTOR_STALE;
+    }
+    if (slot->handler->handle_block == NULL) {
+        return SELECTOR_IARGS;
+    }
+    struct selector_key key = {.s = s, .fd = id.fd, .data = slot->data, .id = id};
+    slot->handler->handle_block(&key);
     return SELECTOR_SUCCESS;
 }
 
