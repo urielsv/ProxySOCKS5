@@ -283,6 +283,7 @@ static void dispatch(fd_selector s, selector_id id, short events) {
         return;
     }
     if (events & POLLNVAL) {
+        /* The caller closed this fd without unregistering; the number may already be reused. */
         log_emit(LOG_LEVEL_ERROR, "poll reported an invalid descriptor %d", id.fd);
         (void)selector_unregister_fd(s, id.fd);
         return;
