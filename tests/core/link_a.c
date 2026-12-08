@@ -7,6 +7,7 @@
 #include "common/netutil.h"
 #include "common/parser.h"
 #include "core/selector.h"
+#include "core/stm.h"
 
 #include <stdlib.h>
 

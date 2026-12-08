@@ -51,8 +51,10 @@ DERIVED_SRCS := src/common/buffer.c src/common/buffer.h src/common/util.h \
                 src/common/netutil.c src/common/netutil.h \
                 src/common/cli.c src/common/cli.h \
                 src/core/selector.c src/core/selector.h \
+                src/core/stm.c src/core/stm.h \
                 tests/common/buffer_test.c tests/common/parser_test.c \
-                tests/common/netutil_test.c tests/core/selector_test.c
+                tests/common/netutil_test.c tests/core/selector_test.c \
+                tests/core/stm_test.c
 
 LINK_OBJS := $(B)/tests/core/link_a.o $(B)/tests/core/link_b.o
 LINK_BIN  := $(B)/tests/core/link_test

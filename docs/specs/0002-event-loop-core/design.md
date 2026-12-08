@@ -291,7 +291,8 @@ struct state_machine {
     unsigned states_count;                 /* a count: valid states are 0 .. states_count - 1 */
     const struct state_definition *states;
     const struct state_definition *current; /* NULL until the first event */
-    bool closed;
+    bool closed;                           /* set by close before it runs on_departure */
+    bool departing;                        /* true while on_departure runs */
 };
 
 bool     stm_init(struct state_machine *stm);
@@ -303,7 +304,12 @@ unsigned stm_handler_timeout(struct state_machine *stm, struct selector_key *key
 void     stm_handler_close(struct state_machine *stm, struct selector_key *key);
 ```
 
-Each per-session `fd_handler` forwards its five callbacks to these (0003). The state machine does not set deadlines; the session's `on_arrival` calls `selector_set_timeout` with the phase deadline (ADR-0021).
+Each per-session `fd_handler` forwards its five callbacks to these (0003). The state machine does not set deadlines; the session's `on_arrival` calls `selector_set_timeout` with the phase deadline (ADR-0021). A self-transition runs no hooks, so it does not reset that deadline.
+
+`closed` and `departing` are public because the session embeds the struct by value; only the state machine writes them. Rules for state authors, also written in `stm.h`:
+
+- **Owner release.** Only `on_arrival` of a transition target (the terminal arrival, e.g. DONE) may free the session that owns the state machine (after `stm_handler_close`). Event handlers, the initial `on_arrival` and `on_departure` may close the machine but must not free it, because dispatch reads the machine after they return.
+- **Error state.** `on_arrival` of `error_state` must clear the session's interest or end the session; otherwise level-triggered `poll` keeps reporting the event and the loop spins.
 
 ### `core/resolver`
 
@@ -400,7 +406,7 @@ struct fdselector {
 
 ### State machine
 
-`current == NULL` before the first event. `stm_handler_*` first runs `on_arrival(initial)` when `current` is NULL, then calls the current state's handler. If the handler is NULL or returns `>= states_count`, the next state is `error_state` and an error is logged. A different next state runs `on_departure(old)` then `on_arrival(new)`. `stm_handler_close` runs `on_departure(current)` if `current` is set, then sets `closed`. Every handler returns `stm_state` without side effects once `closed` is true.
+`current == NULL` before the first event. `stm_handler_*` first runs `on_arrival(initial)` when `current` is NULL, then calls the current state's handler. If the handler is NULL or returns `>= states_count`, the next state is `error_state` and an error is logged. The error names the state and the event (`read`, `write`, `block`, `timeout`). A different next state sets `departing`, runs `on_departure(old)`, clears `departing`, then, unless the departure closed the machine, runs `on_arrival(new)` and returns without touching the machine again, so that arrival may release the owner. The same next state runs no hook. `stm_handler_close` sets `closed`, then runs `on_departure(current)` if `current` is set and no departure is in progress, so the hook runs once even when it closes the machine itself. Every event handler returns `stm_state` without side effects once `closed` or `departing` is true.
 
 ### Resolver jobs
 
