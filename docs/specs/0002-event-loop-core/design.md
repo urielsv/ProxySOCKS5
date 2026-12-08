@@ -408,7 +408,7 @@ enum job_state { JOB_FREE, JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_READY };
 
 struct job {
     enum job_state   state;
-    uint32_t         gen;                 /* bumped when the slot returns to FREE */
+    uint32_t         gen;                 /* starts at 1, bumped when the slot returns to FREE, skips 0 */
     bool             cancelled;
     selector_id      owner;
     char             host[256];
@@ -431,7 +431,7 @@ struct job {
 | `READY` | `resolver_take` inside `handle_block` | `FREE`, caller owns `addrs` | loop |
 | `READY` | `handle_block` returned without take, or `SELECTOR_STALE` | `FREE`, `freeaddrinfo` (+ warn on stale) | loop |
 
-One mutex guards the work ring, the completion ring, `state` and `cancelled`; one condition variable wakes workers. A worker writes `result` only while `RUNNING`; the loop reads it only after taking the job off the completion ring under the mutex, so the mutex orders every access (TSan, criterion 58). Drain copies the completion ring into a preallocated loop-only array under the lock and processes it unlocked, so `handle_block` never runs with the lock held. Both rings hold slot indices and have the capacity of the slot array, so a completion can never overflow. A job id is `{slot, gen}`; a mismatched `gen` or a state other than the expected one returns `RESOLVER_STALE`.
+One mutex guards the work ring, the completion ring, `state` and `cancelled`; one condition variable wakes workers. A worker writes `result` only while `RUNNING`; the loop reads it only after taking the job off the completion ring under the mutex, so the mutex orders every access (TSan, criterion 58). Drain copies the completion ring into a preallocated loop-only array under the lock and processes it unlocked, so `handle_block` never runs with the lock held. Both rings hold slot indices and have the capacity of the slot array, so a completion can never overflow. A job id is `{slot, gen}`; a mismatched `gen` or a state other than the expected one returns `RESOLVER_STALE`. Generations start at 1 and skip 0 on wrap, so a zeroed id (a session that never submitted) never matches a live job.
 
 Workers are created with every signal blocked (`pthread_sigmask` around `pthread_create`, then restored), so `SIGINT`/`SIGTERM` reach the loop thread.
 

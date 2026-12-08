@@ -91,10 +91,15 @@ static void free_addresses(struct addrinfo *addrs) {
     }
 }
 
+/* Generation 0 is reserved so a zero-initialized resolver_job_id never names a job. */
+static uint32_t next_generation(uint32_t generation) {
+    return generation == UINT32_MAX ? 1 : generation + 1;
+}
+
 static struct addrinfo *release_job(struct resolver *r, uint32_t index) {
     struct job *job = &r->jobs[index];
     struct addrinfo *addrs = job->result.addrs;
-    *job = (struct job){.generation = job->generation + 1, .next_free = r->free_head};
+    *job = (struct job){.generation = next_generation(job->generation), .next_free = r->free_head};
     r->free_head = index;
     return addrs;
 }
@@ -235,6 +240,7 @@ struct resolver *resolver_new(fd_selector s, const struct resolver_config *cfg) 
     }
     r->condition_ready = true;
     for (size_t i = 0; i < r->slots; i++) {
+        r->jobs[i].generation = 1;
         r->jobs[i].next_free = (uint32_t)(i + 1);
     }
     if (!start_workers(r, workers) ||

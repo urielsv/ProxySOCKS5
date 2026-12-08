@@ -164,6 +164,36 @@ START_TEST(queued_running_and_done_jobs_can_be_cancelled_without_delivering_stal
 }
 END_TEST
 
+/* NFR-017, criterion 55: a zeroed id, as in a session that never submitted, owns no job. */
+START_TEST(zeroed_job_id_never_cancels_the_live_job_in_slot_zero) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    const struct resolver_config config = {
+        .workers = 1, .queue_capacity = 1, .lookup = controlled_lookup};
+    gates_entered = gates_opened = 0;
+    struct received received = {.resolver = resolver_new(s, &config)};
+    ck_assert_ptr_nonnull(received.resolver);
+
+    selector_id owner;
+    const fd_handler handler = {.handle_block = take_result};
+    ck_assert_int_eq(selector_register(s, 0, &handler, OP_NOOP, &received, &owner),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(resolver_submit(received.resolver, "hold", 80, owner, &received.id),
+                     RESOLVER_OK);
+    ck_assert_uint_eq(received.id.slot, 0);
+    wait_for_gate(1);
+    const resolver_job_id zeroed = {0};
+    ck_assert_int_eq(resolver_cancel(received.resolver, zeroed), RESOLVER_STALE);
+    open_gate(1);
+    poll_until_received(s, &received);
+    ck_assert_int_eq(received.result.gai_error, 0);
+    ck_assert_ptr_nonnull(received.result.addrs);
+    freeaddrinfo(received.result.addrs);
+    resolver_destroy(received.resolver);
+    selector_destroy(s);
+}
+END_TEST
+
 static void ignore_result(struct selector_key *key) {
     unsigned *calls = key->data;
     (*calls)++;
@@ -304,6 +334,7 @@ Suite *test_suite(void) {
     tcase_add_test(tc, resolver_delivers_an_owned_address_result_exactly_once);
     tcase_add_test(tc,
                    queued_running_and_done_jobs_can_be_cancelled_without_delivering_stale_results);
+    tcase_add_test(tc, zeroed_job_id_never_cancels_the_live_job_in_slot_zero);
     tcase_add_test(tc, unclaimed_results_are_released_and_shutdown_discards_jobs);
     tcase_add_test(tc, owner_can_request_shutdown_while_a_completion_is_being_delivered);
     tcase_add_test(tc, single_worker_delivers_in_fifo_order);

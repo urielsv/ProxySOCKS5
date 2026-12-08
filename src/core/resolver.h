@@ -21,6 +21,7 @@ struct resolver_config {
     resolver_lookup_fn lookup;
 };
 
+/* A zeroed id is never valid: resolver_cancel and resolver_take on it return RESOLVER_STALE. */
 typedef struct {
     uint32_t slot;
     uint32_t gen;
