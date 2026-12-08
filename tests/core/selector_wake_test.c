@@ -109,6 +109,7 @@ static void count_block(struct selector_key *key) {
     (*calls)++;
 }
 
+/* NFR-017, ADR-0004, criterion 42: a reused descriptor's old id gets SELECTOR_STALE. */
 START_TEST(block_notifications_only_dispatch_to_the_live_owner) {
     fd_selector s = selector_new(0);
     ck_assert_ptr_nonnull(s);
