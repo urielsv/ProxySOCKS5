@@ -152,6 +152,9 @@ static void drain_wake(struct selector_key *key) {
         if (count < 0 && errno == EINTR) {
             continue;
         }
+        if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            log_emit(LOG_LEVEL_WARN, "could not drain selector wake pipe: errno %d", errno);
+        }
         if (count <= 0) {
             break;
         }
