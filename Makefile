@@ -28,8 +28,8 @@ endif
 # Recursive on purpose: CHECK_CFLAGS is appended only for test objects and
 # must not run pkg-config while `make all` is reading this file.
 ALL_CPPFLAGS = -D_POSIX_C_SOURCE=200809L -Isrc $(CPPFLAGS)
-ALL_CFLAGS   = -std=c11 -pedantic -Wall -Wextra -Werror $(CFLAGS_$(PROFILE)) $(CFLAGS)
-ALL_LDFLAGS  = $(LDFLAGS_$(PROFILE)) $(LDFLAGS)
+ALL_CFLAGS   = -std=c11 -pedantic -Wall -Wextra -Werror $(CFLAGS_$(PROFILE)) -pthread $(CFLAGS)
+ALL_LDFLAGS  = $(LDFLAGS_$(PROFILE)) -pthread $(LDFLAGS)
 DEPFLAGS     := -MMD -MP
 
 ifeq ($(PROFILE),asan)
