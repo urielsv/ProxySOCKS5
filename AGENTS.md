@@ -21,6 +21,7 @@ Every spec, ticket and change respects these. A change that cannot is escalated 
 | Decisions and their rationale | `docs/adr/` |
 | Specs (requirements → design → tasks) | `docs/specs/NNNN-slug/`, template in `docs/specs/README.md` |
 | Our protocol definitions (management) | `docs/rfc/` |
+| How the event-loop core works and why (guide for contributors) | `docs/guide/` |
 | Deferred ideas, report §5 | `docs/extensions.md` |
 | Report sources (PDF committed) | `docs/report/` |
 | Diagrams (`diagram-design` skill: HTML+SVG source, exported SVG/PNG for the report) | `docs/diagrams/` |
