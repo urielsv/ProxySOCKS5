@@ -2,6 +2,8 @@
 #include "common/buffer.h"
 
 #include "common/cli.h"
+#include "common/netutil.h"
+#include "common/parser.h"
 #include "common/util.h"
 
 bool link_b_buffer_usable(void) {

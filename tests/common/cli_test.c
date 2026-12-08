@@ -33,6 +33,7 @@ START_TEST(port_requires_decimal_digits_within_the_port_range) {
 }
 END_TEST
 
+/* NFR-013 */
 START_TEST(uint_uses_inclusive_bounds_and_rejects_overflow) {
     unsigned long value = 77;
     ck_assert_int_eq(cli_parse_uint("000", 0, 0, &value), CLI_OK);
@@ -84,6 +85,7 @@ START_TEST(credentials_split_once_and_leave_the_argument_unchanged) {
 }
 END_TEST
 
+/* FR-010, NFR-013 */
 START_TEST(credentials_reject_invalid_arguments_without_changing_output) {
     static const struct {
         const char *input;
@@ -109,6 +111,7 @@ START_TEST(credentials_reject_invalid_arguments_without_changing_output) {
 }
 END_TEST
 
+/* FR-010, NFR-013 */
 START_TEST(credentials_allow_255_bytes_and_reject_256_in_either_field) {
     char arg[2 * CLI_CRED_MAX + 3];
     struct cli_credentials credentials;
@@ -134,6 +137,7 @@ START_TEST(credentials_allow_255_bytes_and_reject_256_in_either_field) {
 }
 END_TEST
 
+/* NFR-013 */
 START_TEST(username_validation_uses_length_and_visible_ascii) {
     char max_length[CLI_CRED_MAX + 1];
     memset(max_length, 'a', sizeof max_length);

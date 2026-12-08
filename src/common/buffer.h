@@ -16,6 +16,7 @@ typedef struct buffer {
 bool buffer_init(buffer *b, size_t n, uint8_t *data);
 
 /* Spans are contiguous. Space before read is reclaimed by compaction or draining. */
+/* Full gives *nbyte == 0: drop OP_READ, since recv into 0 bytes returns 0 and looks like EOF. */
 uint8_t *buffer_write_ptr(buffer *b, size_t *nbyte);
 uint8_t *buffer_read_ptr(buffer *b, size_t *nbyte);
 
