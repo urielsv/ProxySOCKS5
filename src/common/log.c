@@ -1,7 +1,9 @@
 #include "common/log.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -11,6 +13,11 @@ static struct {
     char program[33];
     int fd;
     enum log_level level;
+    char ring[LOG_RING_SIZE];
+    size_t tail, used, dropped;
+    bool attached, failed;
+    void (*notify)(void *);
+    void *notify_context;
 } logger = {.program = "socks5", .fd = STDERR_FILENO, .level = LOG_LEVEL_INFO};
 
 static const char *const levels[] = {"error", "warn", "info", "debug"};
@@ -96,6 +103,56 @@ static void write_direct(const char *line, size_t length) {
     } while (result < 0 && errno == EINTR);
 }
 
+static void append_line(const char *line, size_t length) {
+    const size_t head = (logger.tail + logger.used) % sizeof logger.ring;
+    const size_t contiguous = sizeof logger.ring - head;
+    const size_t first = length < contiguous ? length : contiguous;
+    memcpy(logger.ring + head, line, first);
+    memcpy(logger.ring, line + first, length - first);
+    logger.used += length;
+}
+
+static size_t format_drop_notice(char *line, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    const size_t length = format_line(line, LOG_LEVEL_WARN, fmt, args);
+    va_end(args);
+    return length;
+}
+
+static void count_drop(void) {
+    if (logger.dropped != SIZE_MAX) {
+        logger.dropped++;
+    }
+}
+
+static void enqueue_line(const char *line, size_t length) {
+    const size_t available = sizeof logger.ring - logger.used;
+    if (length > available) {
+        count_drop();
+        return;
+    }
+    const bool was_empty = logger.used == 0;
+    if (logger.dropped != 0) {
+        char notice[LOG_LINE_MAX + 1];
+        const size_t notice_len =
+            format_drop_notice(notice, "%zu log lines dropped", logger.dropped);
+        /* The line goes in only with its drop report, so no gap passes unreported. */
+        if (notice_len > available - length) {
+            count_drop();
+            return;
+        }
+        if (notice_len != 0) {
+            append_line(notice, notice_len);
+            logger.dropped = 0;
+        }
+    }
+    append_line(line, length);
+    if (was_empty && logger.notify != NULL) {
+        logger.notify(logger.notify_context);
+    }
+}
+
 void log_emit(enum log_level level, const char *fmt, ...) {
     if (!log_enabled(level)) {
         return;
@@ -107,7 +164,92 @@ void log_emit(enum log_level level, const char *fmt, ...) {
     const size_t length = format_line(line, level, fmt, args);
     va_end(args);
     if (length != 0) {
-        write_direct(line, length);
+        if (logger.attached) {
+            enqueue_line(line, length);
+        } else {
+            write_direct(line, length);
+        }
     }
     errno = saved_errno;
+}
+
+void log_attach(void (*notify)(void *), void *ctx) {
+    logger.attached = true;
+    logger.failed = false;
+    logger.tail = logger.used = logger.dropped = 0;
+    logger.notify = notify;
+    logger.notify_context = ctx;
+}
+
+int log_descriptor(void) {
+    return logger.fd;
+}
+
+void *log_attachment(void (*notify)(void *)) {
+    return logger.attached && logger.notify == notify ? logger.notify_context : NULL;
+}
+
+bool log_pending(void) {
+    return logger.used != 0;
+}
+
+enum log_drain_status log_drain(void) {
+    if (!log_pending()) {
+        return LOG_DRAIN_EMPTY;
+    }
+    if (logger.failed) {
+        return LOG_DRAIN_ERROR;
+    }
+    size_t count = sizeof logger.ring - logger.tail;
+    if (count > logger.used) {
+        count = logger.used;
+    }
+    if (count > PIPE_BUF) {
+        count = PIPE_BUF;
+    }
+
+    const ssize_t written = write(logger.fd, logger.ring + logger.tail, count);
+    if (written > 0) {
+        logger.tail = (logger.tail + (size_t)written) % sizeof logger.ring;
+        logger.used -= (size_t)written;
+        return log_pending() ? LOG_DRAIN_MORE : LOG_DRAIN_EMPTY;
+    }
+    if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        return LOG_DRAIN_MORE;
+    }
+    logger.failed = true;
+    return LOG_DRAIN_ERROR;
+}
+
+static bool flush_ring(void) {
+    while (log_pending()) {
+        size_t count = sizeof logger.ring - logger.tail;
+        if (count > logger.used) {
+            count = logger.used;
+        }
+        const ssize_t written = write(logger.fd, logger.ring + logger.tail, count);
+        if (written > 0) {
+            logger.tail = (logger.tail + (size_t)written) % sizeof logger.ring;
+            logger.used -= (size_t)written;
+        } else if (written == 0 || errno != EINTR) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void log_detach(enum log_detach_mode mode) {
+    if (mode == LOG_DETACH_FLUSH && logger.attached && !logger.failed && flush_ring() &&
+        logger.dropped != 0) {
+        char notice[LOG_LINE_MAX + 1];
+        const size_t length = format_drop_notice(notice, "%zu log lines dropped", logger.dropped);
+        if (length != 0) {
+            write_direct(notice, length);
+        }
+    }
+    logger.attached = false;
+    logger.failed = false;
+    logger.tail = logger.used = logger.dropped = 0;
+    logger.notify = NULL;
+    logger.notify_context = NULL;
 }

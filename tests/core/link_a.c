@@ -6,6 +6,7 @@
 #include "common/log.h"
 #include "common/netutil.h"
 #include "common/parser.h"
+#include "core/logsink.h"
 #include "core/resolver.h"
 #include "core/selector.h"
 #include "core/stm.h"
