@@ -54,10 +54,12 @@ selector_status selector_set_interest(fd_selector s, int fd, fd_interest interes
 selector_status selector_set_interest_key(struct selector_key *key, fd_interest interest);
 selector_status selector_select(fd_selector s);
 /* Only wake is safe across threads and from a signal handler.
- * A wake from a handler that interrupts poll is processed in the same call. */
+ * A wake from a handler that interrupts poll is processed in the same call.
+ * Every producer (thread or signal handler) must stop before selector_destroy closes the pipe. */
 void selector_wake(fd_selector s);
 /* SELECTOR_IARGS when a handler is already set; pass NULL first to replace it. */
 selector_status selector_set_wake_handler(fd_selector s, void (*fn)(void *ctx), void *ctx);
+/* SELECTOR_STALE for an old generation, SELECTOR_IARGS when handle_block is NULL. */
 selector_status selector_notify_block(fd_selector s, selector_id id);
 size_t selector_count(const fd_selector s);
 int selector_fd_set_nio(int fd);

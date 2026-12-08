@@ -369,7 +369,7 @@ void selector_wake(fd_selector s) {
     do {
         written = write(s->wake_w, &byte, 1);
     } while (written < 0 && errno == EINTR);
-    /* EAGAIN leaves a wake pending. The pipe is owned until all producers stop. */
+    /* EAGAIN means a wake is already pending. */
     errno = saved_errno;
 }
 

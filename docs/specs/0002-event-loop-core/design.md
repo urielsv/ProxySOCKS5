@@ -264,7 +264,7 @@ size_t          selector_count(const fd_selector s);                         /* 
 int             selector_fd_set_nio(int fd);                                 /* F_GETFL | O_NONBLOCK */
 ```
 
-Only `selector_wake` is thread-safe. It is a single `write` of one byte to the non-blocking write end of the self-pipe, which makes it async-signal-safe; `EAGAIN` is ignored because a byte is already pending. `socks5d`'s `SIGINT`/`SIGTERM` handler sets a `volatile sig_atomic_t` flag and calls `selector_wake` through a pointer stored before the handler is installed (0003). The self-pipe's read end is an internal registration, so it counts in `selector_count`.
+Only `selector_wake` is thread-safe. It is a single `write` of one byte to the non-blocking write end of the self-pipe, which makes it async-signal-safe; `EAGAIN` is ignored because a byte is already pending. `socks5d`'s `SIGINT`/`SIGTERM` handler sets a `volatile sig_atomic_t` flag and calls `selector_wake` through a pointer stored before the handler is installed (0003). The self-pipe's read end is an internal registration, so it counts in `selector_count`. Every producer, thread or signal handler, must stop before `selector_destroy` closes the pipe.
 
 ### `core/stm`
 
