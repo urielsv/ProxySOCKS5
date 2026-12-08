@@ -61,7 +61,7 @@ Both programs (`socks5d` and `socks5ctl`) need the same foundation: bounded byte
 ### netutil
 
 15. `netutil_sockaddr_format` MUST write `a.b.c.d:port` for IPv4, `[addr]:port` for IPv6 (including IPv4-mapped), and `-` for NULL or unknown families; it MUST always NUL-terminate when `size > 0`, MUST write nothing when `size == 0`, and MUST return the length the full text needs so truncation is detectable (FR-041, NFR-016).
-16. `netutil_parse_ip` MUST accept exactly what `inet_pton` accepts for `AF_INET` and `AF_INET6` and fill a `sockaddr_storage` with the given port, without calling the resolver (FR-016, ADR-0020).
+16. `netutil_parse_ip` MUST reject IPv6 zone suffixes on all platforms. For unscoped addresses, it MUST accept exactly what `inet_pton` accepts for `AF_INET` and `AF_INET6` and fill a `sockaddr_storage` with the given port without calling the resolver (FR-016, ADR-0020).
 17. `netutil_set_nosigpipe` MUST prevent `SIGPIPE` on a socket where the platform offers `SO_NOSIGPIPE`, and `NETUTIL_SEND_FLAGS` MUST carry `MSG_NOSIGNAL` where the platform defines it, so writing to a reset socket returns `EPIPE` instead of killing the process (NFR-023, ADR-0011).
 18. `src/common/` and `src/core/` MUST NOT contain a blocking read, write, send or recv helper (C-005).
 
@@ -146,7 +146,7 @@ Each defect from the course-module audit becomes a red test first (audit "cross-
 | IPv6 port indistinguishable from address | audit netutils | 15 (brackets) |
 | `sock_blocking_write`/`sock_blocking_copy` block, mishandle `EAGAIN`, `EINTR`, empty buffers and read errors | audit netutils | 18 (not ported) |
 | `MSG_NOSIGNAL` versus `SO_NOSIGPIPE` | audit netutils, ADR-0011 | 17, socketpair test writes after peer close |
-| IPv6 literal with zone (`fe80::1%en0`), `1.2.3` shorthand, leading zeros | FR-016 | 16 (whatever `inet_pton` rejects is not a literal) |
+| IPv6 literal with zone (`fe80::1%en0`), `1.2.3` shorthand, leading zeros | FR-016 | 16 (zone suffixes are always rejected; other literals follow `inet_pton`) |
 | Stale `ERANGE` rejects a valid port; port 0 accepted; message says 65536 | audit args | 19 |
 | Empty, over-long, control-character or space-containing usernames; password containing `:` | audit args, NFR-013 | 21 |
 | Parser `exit()`s and writes into `argv` | audit args | 21, 22 |
