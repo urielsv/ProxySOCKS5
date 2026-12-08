@@ -392,34 +392,32 @@ struct slot {                         /* indexed by fd */
     void             *data;
     uint32_t          gen;            /* bumped on every unregister */
     fd_interest       interest;
-    size_t            pidx;           /* index into pfds */
-    int64_t           deadline_ms;    /* monotonic; 0 = none */
+    size_t            index;          /* position in pfds and ids */
+    int64_t           deadline_ns;    /* CLOCK_MONOTONIC; 0 = none */
 };
 
 struct fdselector {
-    struct slot   *slots;   size_t slots_cap;            /* grows to next power of two >= fd + 1 */
-    struct pollfd *pfds;    uint32_t *pgen;               /* parallel arrays, one entry per registration */
-    size_t         pfds_len, pfds_cap;
-    bool           pfds_dirty;                            /* entries pending removal */
-    int            wake_r, wake_w;                        /* self-pipe, O_NONBLOCK | FD_CLOEXEC */
-    void         (*wake_fn)(void *ctx); void *wake_ctx;
-    int64_t        now_ms;                                /* CLOCK_MONOTONIC, refreshed per iteration */
-    size_t         count;
-    bool           dispatching;
+    struct slot   *slots;   size_t slots_cap;            /* doubles until it holds fd + 1 */
+    struct pollfd *pfds;    selector_id *ids;            /* parallel arrays, one entry per registration */
+    size_t         length, capacity, count;              /* used entries, allocated entries, live registrations */
+    unsigned       depth;                                /* dispatch passes and handle_close calls in progress */
+    bool           dispatching, destroying, destroy_requested, dirty;   /* dirty: dead entries to compact */
+    int            wake_r, wake_w;                       /* self-pipe, O_NONBLOCK | FD_CLOEXEC */
+    void         (*wake_handler)(void *); void *wake_context;
 };
 ```
 
-- **Register.** Grow `slots` if `fd >= slots_cap` (zero the new tail), then append a `pollfd` with `revents = 0` and record its index. An `OP_NOOP` registration stores `pollfd.fd = -1`, which `poll` ignores, so a hung-up peer cannot spin the loop.
-- **Unregister.** Call `handle_close` once, clear the slot, bump `gen`, set `pfds[pidx].fd = -1` and `pgen[pidx] = UINT32_MAX`, and mark the array dirty. During dispatch nothing is moved; `selector_select` compacts dirty entries (swap with the last, fixing `pidx`) after the dispatch and timeout passes.
+- **Register.** Grow `slots` if `fd >= slots_cap` (checked against the soft `RLIMIT_NOFILE` first; the capacity doubles from its current value, and the new tail is zeroed), grow `pfds` and `ids` together if they are full, then append an entry with `revents = 0`, store `{fd, slot.gen}` in `ids[length]` and record the position in `slot.index`. An `OP_NOOP` registration stores `pollfd.fd = -1`, which `poll` ignores, so a hung-up peer cannot spin the loop.
+- **Unregister.** Capture the handler, `data` and id, mark the dense entry dead (`pfds[index].fd = -1`, `ids[index].fd = -1`), reset the slot to free with `gen + 1`, decrement `count` and set `dirty`; only then call `handle_close`, so a nested unregister of the same fd gets `SELECTOR_NOTREG`. During dispatch nothing is moved. Compaction is a stable, in-order filter: it walks the dense arrays, copies each entry whose `ids[i].fd >= 0` down to the next free index and updates that slot's `index`, so live entries keep their order. It runs at the end of `selector_select`, or right after an unregister made outside dispatch and destroy.
 - **One iteration.**
-  1. Timeout = nearest `deadline_ms - now_ms`, clamped to `[0, INT_MAX]`, or `-1` when no deadline is set. The scan is O(n), the same order as `poll` itself.
-  2. `poll(pfds, pfds_len, timeout)`. On `EINTR`, poll once more with timeout 0 so a wake byte written by the interrupting signal handler is dispatched in this call; a second `EINTR` returns `SELECTOR_SUCCESS`; other errors return `SELECTOR_IO`.
-  3. Refresh `now_ms`. Dispatch over `i < len_at_poll`, re-reading `pfds[i]` and `slots[fd]` after every callback, and skipping the entry when `pgen[i] != slots[fd].gen`. Order per entry: `POLLNVAL` → log and unregister; `OP_NOOP` → nothing; read (`POLLIN` with `OP_READ`); then write (`POLLOUT` with `OP_WRITE`, generation and interest re-checked). `POLLERR|POLLHUP` runs one handler only: `handle_read` when the interest includes `OP_READ`, else `handle_write` when it includes `OP_WRITE` (criterion 35).
-  4. Fire deadlines: for each live entry with `0 < deadline_ms <= now_ms`, clear the deadline, then call `handle_timeout`. `selector_set_timeout` reads `CLOCK_MONOTONIC` itself instead of using `now_ms`, so a deadline that an I/O or wake handler re-arms in step 3 lands in the future and does not fire in step 4 (a resolver result that arrives as the RESOLVING deadline expires wins, ADR-0021). The `poll` timeout rounds up to whole milliseconds, so a deadline never fires early.
-  5. Compact if dirty.
-- **Wake.** The internal read handler reads the pipe until `EAGAIN` or 64 KiB, whichever comes first, so producers that keep writing cannot hold the loop; then it calls `wake_fn(wake_ctx)` once. Bytes left over make the pipe readable again on the next iteration.
-- **Destroy.** For each fd in ascending order whose slot is live, unregister. Handlers that unregister other descriptors from `handle_close` find them already free or free them themselves; each `handle_close` runs once. Then close the pipe and free the arrays.
-- **Destroy from a callback.** A depth counter covers each dispatch pass and each `handle_close` call. `selector_destroy` called while it is non-zero only sets `destroy_requested`: the current handler returns, no further handler of that iteration runs, `selector_register` and `selector_select` return `SELECTOR_IARGS`, and the outermost `selector_select` or `selector_unregister_fd` destroys the selector before returning, so the caller must not use it afterwards. A `selector_destroy` from a `handle_close` that destroy itself runs is a no-op.
+  1. Read `CLOCK_MONOTONIC`. Timeout = time to the nearest live deadline, rounded up to whole milliseconds and capped at `INT_MAX`, 0 when it is already due, or `-1` when no deadline is set. The scan is O(n), the same order as `poll` itself.
+  2. `poll(pfds, length, timeout)`. On `EINTR`, poll once more with timeout 0 so a wake byte written by the interrupting signal handler is dispatched in this call; a second `EINTR` returns `SELECTOR_SUCCESS`; other errors return `SELECTOR_IO`.
+  3. Read the clock again into a local `now`. Increment `depth` and set `dispatching`. Dispatch over `i < length` as it was at `poll` time, looking the slot up again from `ids[i]` before and after every callback and skipping the entry when the slot is free or its `gen` differs. Order per entry: `POLLNVAL` → log and unregister; `OP_NOOP` → nothing; read (`POLLIN` with `OP_READ`); then write (`POLLOUT` with `OP_WRITE`, generation and interest re-checked, skipped when a destroy was requested). `POLLERR|POLLHUP` runs one handler only: `handle_read` when the interest includes `OP_READ`, else `handle_write` when it includes `OP_WRITE` (criterion 35).
+  4. Fire deadlines: for each live entry with `0 < deadline_ns <= now`, clear the deadline, then call `handle_timeout`. `selector_set_timeout` reads `CLOCK_MONOTONIC` itself instead of using `now`, so a deadline that an I/O or wake handler re-arms in step 3 lands in the future and does not fire in step 4 (a resolver result that arrives as the RESOLVING deadline expires wins, ADR-0021). The `poll` timeout rounds up, so a deadline never fires early. Steps 3 and 4 both stop as soon as `destroy_requested` is set.
+  5. Clear `dispatching` and leave the scope: if `depth` drops to 0 with a destroy requested, destroy the selector and return `SELECTOR_SUCCESS`; otherwise compact if dirty.
+- **Wake.** The internal read handler reads the pipe until `EAGAIN`, end of file or 64 KiB, whichever comes first, retrying `EINTR`, so producers that keep writing cannot hold the loop; then it calls `wake_handler(wake_context)` once. Bytes left over make the pipe readable again on the next iteration.
+- **Destroy.** Set `destroying`. For each fd in ascending order whose slot is live, unregister. Handlers that unregister other descriptors from `handle_close` find them already free or free them themselves; each `handle_close` runs once. Then close the pipe and free the arrays.
+- **Destroy from a callback.** `depth` covers each dispatch pass and each `handle_close` call. `selector_destroy` called while it is non-zero only sets `destroy_requested`: the current handler returns, no further handler of that iteration runs, `selector_register` and `selector_select` return `SELECTOR_IARGS`, and the outermost `selector_select` or `selector_unregister_fd` destroys the selector before returning `SELECTOR_SUCCESS`, so the caller must not use it afterwards and loops stop on a flag of their own. A `selector_destroy` from a `handle_close` that destroy itself runs is a no-op.
 
 ### State machine
 
@@ -432,12 +430,13 @@ enum job_state { JOB_FREE, JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_READY };
 
 struct job {
     enum job_state   state;
-    uint32_t         gen;                 /* starts at 1, bumped when the slot returns to FREE, skips 0 */
+    uint32_t         generation;          /* starts at 1, bumped when the slot returns to FREE, skips 0 */
+    uint32_t         next_free;           /* free-list link */
     bool             cancelled;
     selector_id      owner;
     char             host[256];
     char             port[6];
-    int64_t          submitted_ms;
+    struct timespec  submitted;           /* CLOCK_MONOTONIC, for latency_ms */
     struct resolver_result result;
 };
 ```
