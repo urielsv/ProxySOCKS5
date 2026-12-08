@@ -87,6 +87,23 @@ START_TEST(wake_keeps_errno_and_does_not_block_when_the_pipe_is_full) {
 }
 END_TEST
 
+/* FR-012, ADR-0004: one resolver per selector, so a second wake handler is rejected. */
+START_TEST(a_second_wake_handler_is_rejected_until_cleared) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    struct wake_context first = {.selector = s}, second = {.selector = s};
+    ck_assert_int_eq(selector_set_wake_handler(s, count_wake, &first), SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_set_wake_handler(s, count_wake, &second), SELECTOR_IARGS);
+    selector_wake(s);
+    ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+    ck_assert_uint_eq(first.calls, 1);
+    ck_assert_uint_eq(second.calls, 0);
+    ck_assert_int_eq(selector_set_wake_handler(s, NULL, NULL), SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_set_wake_handler(s, count_wake, &second), SELECTOR_SUCCESS);
+    selector_destroy(s);
+}
+END_TEST
+
 static void count_block(struct selector_key *key) {
     unsigned *calls = key->data;
     (*calls)++;
@@ -121,6 +138,7 @@ Suite *test_suite(void) {
     tcase_add_test(tc, wake_from_a_worker_or_signal_runs_callback_on_the_loop);
     tcase_add_test(tc, block_notifications_only_dispatch_to_the_live_owner);
     tcase_add_test(tc, wake_keeps_errno_and_does_not_block_when_the_pipe_is_full);
+    tcase_add_test(tc, a_second_wake_handler_is_rejected_until_cleared);
     suite_add_tcase(suite, tc);
     return suite;
 }

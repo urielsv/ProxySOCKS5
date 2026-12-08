@@ -460,6 +460,7 @@ A byte ring of `LOG_RING_SIZE` with head and tail. `log_emit` in ring mode appen
 | Self-pipe write → `EAGAIN` | Ignored | A wake is already pending |
 | Self-pipe read → `EAGAIN` | End of drain | — |
 | `selector_notify_block` for an old generation | `SELECTOR_STALE` | Caller frees its own result |
+| `selector_set_wake_handler` while a handler is set | `SELECTOR_IARGS` | Existing handler kept; `NULL` clears it first |
 | stm handler missing or out-of-range next state | Logged at error, `error_state` | `on_departure`/`on_arrival` run as for any transition |
 | `resolver_new`: allocation or `pthread_create` fails | NULL | Signal to and join the workers already started, free slots |
 | `resolver_submit`: rings full | `RESOLVER_FULL` | None; the session replies `0x01` (NFR-012) |

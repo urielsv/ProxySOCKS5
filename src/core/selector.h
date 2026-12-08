@@ -56,6 +56,7 @@ selector_status selector_select(fd_selector s);
 /* Only wake is safe across threads and from a signal handler.
  * A wake from a handler that interrupts poll is processed in the same call. */
 void selector_wake(fd_selector s);
+/* SELECTOR_IARGS when a handler is already set; pass NULL first to replace it. */
 selector_status selector_set_wake_handler(fd_selector s, void (*fn)(void *ctx), void *ctx);
 selector_status selector_notify_block(fd_selector s, selector_id id);
 size_t selector_count(const fd_selector s);

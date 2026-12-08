@@ -378,7 +378,7 @@ selector_status selector_set_wake_handler(fd_selector s, void (*fn)(void *), voi
         return SELECTOR_IARGS;
     }
     if (fn != NULL && s->wake_handler != NULL) {
-        return SELECTOR_FDINUSE;
+        return SELECTOR_IARGS;
     }
     s->wake_handler = fn;
     s->wake_context = ctx;
