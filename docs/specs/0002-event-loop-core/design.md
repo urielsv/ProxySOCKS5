@@ -391,7 +391,7 @@ struct fdselector {
 - **One iteration.**
   1. Timeout = nearest `deadline_ms - now_ms`, clamped to `[0, INT_MAX]`, or `-1` when no deadline is set. The scan is O(n), the same order as `poll` itself.
   2. `poll(pfds, pfds_len, timeout)`. `EINTR` returns `SELECTOR_SUCCESS`; other errors return `SELECTOR_IO`.
-  3. Refresh `now_ms`. Dispatch over `i < len_at_poll`, re-reading `pfds[i]` and `slots[fd]` after every callback, and skipping the entry when `pgen[i] != slots[fd].gen`. Order per entry: `POLLNVAL` → log and unregister; read (`POLLIN|POLLHUP|POLLERR` with `OP_READ`); then write (`POLLOUT|POLLERR|POLLHUP` with `OP_WRITE`, generation and interest re-checked). `POLLHUP|POLLERR` with only `OP_WRITE` goes to the write handler.
+  3. Refresh `now_ms`. Dispatch over `i < len_at_poll`, re-reading `pfds[i]` and `slots[fd]` after every callback, and skipping the entry when `pgen[i] != slots[fd].gen`. Order per entry: `POLLNVAL` → log and unregister; `OP_NOOP` → nothing; read (`POLLIN` with `OP_READ`); then write (`POLLOUT` with `OP_WRITE`, generation and interest re-checked). `POLLERR|POLLHUP` runs one handler only: `handle_read` when the interest includes `OP_READ`, else `handle_write` when it includes `OP_WRITE` (criterion 35).
   4. Fire deadlines: for each live entry with `0 < deadline_ms <= now_ms`, clear the deadline, then call `handle_timeout`.
   5. Compact if dirty.
 - **Wake.** The internal read handler reads the pipe until `EAGAIN`, then calls `wake_fn(wake_ctx)` once.
