@@ -8,11 +8,13 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 
 struct slot {
@@ -21,6 +23,7 @@ struct slot {
     uint32_t gen;
     fd_interest interest;
     size_t index;
+    int64_t deadline_ns;
 };
 
 struct fdselector {
@@ -361,12 +364,76 @@ static void dispatch(fd_selector s, selector_id id, short events) {
     }
 }
 
+#define NS_PER_MS INT64_C(1000000)
+
+static int64_t monotonic_ns(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
+        return -1;
+    }
+    return (int64_t)now.tv_sec * INT64_C(1000000000) + now.tv_nsec;
+}
+
+selector_status selector_set_timeout(fd_selector s, int fd, uint32_t ms) {
+    if (s == NULL || fd < 0) {
+        return SELECTOR_IARGS;
+    }
+    struct slot *slot = find_slot(s, fd);
+    if (slot == NULL) {
+        return SELECTOR_NOTREG;
+    }
+    if (ms == 0) {
+        slot->deadline_ns = 0;
+        return SELECTOR_SUCCESS;
+    }
+    if (slot->handler->handle_timeout == NULL) {
+        return SELECTOR_IARGS;
+    }
+    const int64_t now = monotonic_ns();
+    if (now < 0) {
+        return SELECTOR_IO;
+    }
+    slot->deadline_ns = now + (int64_t)ms * NS_PER_MS;
+    return SELECTOR_SUCCESS;
+}
+
+static int poll_timeout(fd_selector s, int64_t now) {
+    int64_t earliest = INT64_MAX;
+    for (size_t i = 0; i < s->length; i++) {
+        const struct slot *slot = find_id(s, s->ids[i]);
+        if (slot != NULL && slot->deadline_ns != 0 && slot->deadline_ns < earliest) {
+            earliest = slot->deadline_ns;
+        }
+    }
+    if (earliest == INT64_MAX) {
+        return -1;
+    }
+    if (earliest <= now) {
+        return 0;
+    }
+    const int64_t ms = (earliest - now - 1) / NS_PER_MS + 1;
+    return ms > INT_MAX ? INT_MAX : (int)ms;
+}
+
+static void dispatch_timeout(fd_selector s, selector_id id, int64_t now) {
+    struct slot *slot = find_id(s, id);
+    if (slot != NULL && slot->deadline_ns != 0 && slot->deadline_ns <= now) {
+        slot->deadline_ns = 0;
+        struct selector_key key = {.s = s, .fd = id.fd, .data = slot->data, .id = id};
+        slot->handler->handle_timeout(&key);
+    }
+}
+
 selector_status selector_select(fd_selector s) {
     if (s == NULL || s->dispatching || s->destroying || s->destroy_requested) {
         return SELECTOR_IARGS;
     }
+    int64_t now = monotonic_ns();
+    if (now < 0) {
+        return SELECTOR_IO;
+    }
     const size_t length = s->length;
-    int ready = poll(s->pfds, (nfds_t)length, -1);
+    int ready = poll(s->pfds, (nfds_t)length, poll_timeout(s, now));
     if (ready < 0 && errno == EINTR) {
         /* A signal handler's wake byte is already queued; collect it without sleeping. */
         ready = poll(s->pfds, (nfds_t)length, 0);
@@ -374,10 +441,17 @@ selector_status selector_select(fd_selector s) {
     if (ready < 0) {
         return errno == EINTR ? SELECTOR_SUCCESS : SELECTOR_IO;
     }
+    now = monotonic_ns();
+    if (now < 0) {
+        return SELECTOR_IO;
+    }
     s->dispatching = true;
     s->depth++;
     for (size_t i = 0; i < length && !s->destroy_requested; i++) {
         dispatch(s, s->ids[i], s->pfds[i].revents);
+    }
+    for (size_t i = 0; i < length && !s->destroy_requested; i++) {
+        dispatch_timeout(s, s->ids[i], now);
     }
     s->dispatching = false;
     if (leave(s)) {
