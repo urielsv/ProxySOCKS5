@@ -14,6 +14,8 @@ while (signals == 0) {
 }
 ```
 
+The loop ends on the `signals` flag, not on a status from `selector_select`, which is the pattern chapter 3 requires.
+
 ## 1. Accept
 
 The listener polls readable. Its `handle_read` **(0003)** accepts up to 64 connections, and for each one calls `selector_fd_set_nio` (an accepted socket is blocking on Linux, chapter 1), sets `FD_CLOEXEC` and `netutil_set_nosigpipe`. `socks5_session_new` **(0003)** allocates the session and its two 4 KiB buffers in one block (NFR-024) and registers the client descriptor with the session's `fd_handler`, whose callbacks forward to `stm_handler_*` (chapter 5). The `selector_id` it gets back is kept as `client_id`.
@@ -52,7 +54,7 @@ The destination closes. `recv` returns 0 on the destination side; once the clien
 
 ## 7. Shutdown
 
-`SIGTERM` arrives. The handler sets `signals` and calls `selector_wake`; if `poll` was asleep it returns `EINTR` and the immediate second `poll` collects the byte (chapter 4). The loop condition ends the loop. `socks5d` stops accepting, ends every session, drains the access log for up to 2 s, then `logsink_detach` (the log flushes its ring and returns to direct mode, chapter 7), `resolver_destroy` (joins the workers), `selector_destroy` (closes the self-pipe and calls every remaining `handle_close` once), and exits 0 (FR-012).
+`SIGTERM` arrives. The handler sets `signals` and calls `selector_wake`; if `poll` was asleep it returns `EINTR` and the immediate second `poll` collects the byte (chapter 4). The loop condition ends the loop. `socks5d` stops accepting, ends every session, drains the access log for up to 2 s and detaches it, then `logsink_detach` (stderr's blocking mode is restored and the log flushes its ring and returns to direct mode, chapter 7), `resolver_destroy` (joins the workers), `selector_destroy` (closes the self-pipe and calls every remaining `handle_close` once), and exits 0 (FR-012).
 
 ## Who does what
 

@@ -9,7 +9,7 @@ It also has to survive its own callbacks. A handler may close its descriptor, cl
 ## The interface
 
 ```c
-/* src/core/selector.h */
+/* src/core/selector.h, condensed */
 typedef enum { OP_NOOP = 0, OP_READ = 1 << 0, OP_WRITE = 1 << 1 } fd_interest;
 typedef struct { int fd; uint32_t gen; } selector_id;
 
@@ -28,7 +28,10 @@ selector_status selector_register(fd_selector s, int fd, const fd_handler *h,
 selector_status selector_unregister_fd(fd_selector s, int fd);
 selector_status selector_set_interest(fd_selector s, int fd, fd_interest interest);
 selector_status selector_set_interest_key(struct selector_key *key, fd_interest interest);
-selector_status selector_select(fd_selector s);   /* one iteration */
+selector_status selector_select(fd_selector s);
+/* From a callback, destruction is deferred until the outermost selector call returns; do not use s
+ * after that. Caller descriptors belong to their handlers. */
+void selector_destroy(fd_selector s);
 ```
 
 The `fd_handler` is the "small interface" from `AGENTS.md`: a static table of function pointers that the owner registers. The selector never reaches into the owner; the owner never reaches into the selector's tables. It is also the only way `core/` calls upward (ADR-0017).
@@ -48,26 +51,31 @@ ADR-0003 compares three backends:
 ### Two tables
 
 ```c
-/* src/core/selector.c */
+/* src/core/selector.c, with explanatory comments added */
 struct slot {                  /* indexed by descriptor number */
     const fd_handler *handler; /* NULL = free */
     void *data;
     uint32_t gen;              /* bumped on every unregister */
     fd_interest interest;
     size_t index;              /* position in pfds/ids */
-    int64_t deadline_ns;       /* chapter 4 */
+    int64_t deadline_ns;       /* monotonic; 0 = none (chapter 4) */
 };
 
 struct fdselector {
-    struct slot *slots; size_t slots_cap;   /* sparse, by fd */
-    struct pollfd *pfds; selector_id *ids;  /* dense, one entry per registration */
+    struct slot *slots;         /* sparse, by fd */
+    size_t slots_cap;
+    struct pollfd *pfds;        /* dense: pfds[i] and ids[i] describe one registration */
+    selector_id *ids;
     size_t length, capacity, count;
-    bool dispatching, destroying, dirty;
-    ...
+    unsigned depth; /* dispatch passes and handle_close calls in progress */
+    bool dispatching, destroying, destroy_requested, dirty;
+    int wake_r, wake_w;         /* self-pipe, chapter 4 */
+    void (*wake_handler)(void *);
+    void *wake_context;
 };
 ```
 
-- `slots` answers "what is registered on fd *k*?" in O(1). It grows to the next power of two that holds the descriptor, and only below the soft `RLIMIT_NOFILE` (`SELECTOR_MAXFD` above it). The new tail is zeroed, so a fresh slot is free with generation 0. The course check was `fd > size` instead of `fd >= size`: one past the end (audit selector #1, criterion 30).
+- `slots` answers "what is registered on fd *k*?" in O(1). When a descriptor does not fit, the table doubles its capacity until it does (starting from `selector_new`'s `initial_capacity`, or 1), and only below the soft `RLIMIT_NOFILE` (`SELECTOR_MAXFD` above it). The new tail is zeroed, so a fresh slot is free with generation 0. The course check was `fd > size` instead of `fd >= size`: one past the end (audit selector #1, criterion 30).
 - `pfds` is the array handed to `poll`. `ids[i]` records which registration owns `pfds[i]`, as a `{fd, gen}` pair captured at registration time.
 - Every public entry point checks the descriptor against the table first: a negative fd gives `SELECTOR_IARGS`, an unknown or out-of-range one `SELECTOR_NOTREG` (criterion 31). `selector_set_interest(s, 900, ...)` on a fresh selector used to write far outside the course tables.
 
@@ -92,33 +100,51 @@ Interest is validated against the handler: asking for `OP_READ` without `handle_
 
 `selector_select` does one `poll` and dispatches what it reported:
 
-1. **Timeout.** The nearest deadline, or -1 when there is none (chapter 4).
-2. **`poll`.** On `EINTR` it polls once more with timeout 0, so a wake byte written by the signal handler that interrupted it is dispatched in the same call (chapter 4). Any other failure returns `SELECTOR_IO`, and the caller logs and shuts down.
+1. **Timeout.** The nearest deadline, rounded up to whole milliseconds, or -1 when there is none (chapter 4).
+2. **`poll`.** On `EINTR` it polls once more with timeout 0, so a wake byte written by the signal handler that interrupted it is dispatched in the same call (chapter 4). If that second `poll` is interrupted too, `selector_select` returns `SELECTOR_SUCCESS` without dispatching. Any other failure returns `SELECTOR_IO`, and the caller logs and shuts down.
 3. **I/O pass** over the entries that existed when `poll` was called.
 4. **Deadline pass** (chapter 4).
 5. **Compaction** of entries unregistered during the passes.
 
-The caller owns the loop: `while (!stop) selector_select(s);`.
+Both passes stop as soon as a callback requests `selector_destroy`; step 5 is then replaced by the deferred destroy (see "Destroy from a callback" below). `selector_select` returns `SELECTOR_IARGS` when called re-entrantly from a callback or after a destroy was requested.
+
+The caller owns the loop and ends it on a flag of its own, never on the return value alone:
+
+```c
+while (!stop) {
+    if (selector_select(s) != SELECTOR_SUCCESS) { /* log, shut down */ }
+}
+```
 
 ### Dispatch rules
 
 ```c
+/* src/core/selector.c */
 static void dispatch(fd_selector s, selector_id id, short events) {
-    struct slot *slot = find_id(s, id);          /* NULL if gone or a different generation */
-    if (slot == NULL || events == 0) return;
+    struct slot *slot = find_id(s, id);
+    if (slot == NULL || events == 0) {
+        return;
+    }
     if (events & POLLNVAL) {
+        /* The caller closed this fd without unregistering; the number may already be reused. */
         log_emit(LOG_LEVEL_ERROR, "poll reported an invalid descriptor %d", id.fd);
         (void)selector_unregister_fd(s, id.fd);
         return;
     }
-    if (slot->interest == OP_NOOP) return;
+
+    if (slot->interest == OP_NOOP) {
+        return;
+    }
+
     const bool error_or_hangup = (events & (POLLERR | POLLHUP)) != 0;
     struct selector_key key = {.s = s, .fd = id.fd, .data = slot->data, .id = id};
     if ((slot->interest & OP_READ) && ((events & POLLIN) || error_or_hangup)) {
         slot->handler->handle_read(&key);
-        if (error_or_hangup) return;
+        if (error_or_hangup || s->destroy_requested) {
+            return;
+        }
     }
-    slot = find_id(s, id);                       /* re-check: the read handler may have closed it */
+    slot = find_id(s, id);
     if (slot != NULL && (slot->interest & OP_WRITE) && ((events & POLLOUT) || error_or_hangup)) {
         key = (struct selector_key){.s = s, .fd = id.fd, .data = slot->data, .id = id};
         slot->handler->handle_write(&key);
@@ -126,10 +152,12 @@ static void dispatch(fd_selector s, selector_id id, short events) {
 }
 ```
 
+`find_id` returns NULL when the descriptor is no longer registered or its slot has a different generation.
+
 - **Read, then write**, at most once each per iteration (criterion 44).
 - **Hang-up and error go to the read handler** when there is read interest, because `recv` is what reports EOF or the error; otherwise to the write handler (criterion 35).
 - **`POLLNVAL`** means someone closed a descriptor without unregistering it. The selector logs it and unregisters that one registration, calling its `handle_close`; everything else keeps running (criterion 36). In the course code one `EBADF` ended the whole server.
-- **Every callback is followed by a fresh lookup.** The slot pointer from before the callback may be stale: the handler may have unregistered the descriptor, or grown `slots` with `realloc`.
+- **Every callback is followed by a fresh lookup.** The slot pointer from before the callback may be stale: the handler may have unregistered the descriptor, or grown `slots` with `realloc`. The write half is also skipped when the read handler requested `selector_destroy`.
 
 ### The fd-reuse problem and generation ids
 
@@ -151,30 +179,86 @@ A `selector_id` is `{fd, gen}`. `find_id` accepts it only while the slot's gener
 
 - The I/O pass iterates `ids[i]`, snapshots taken at registration, and skips an entry whose generation no longer matches (criterion 34).
 - The pass covers only indices below the length at `poll` time. B's new entry is appended after them, so it is not dispatched with events from a `poll` that never looked at it.
-- Unregistering marks the dense entry dead (`ids[i].fd = -1`, `pfds[i].fd = -1`) instead of moving entries mid-pass; compaction runs after the passes (`dirty`).
+- Unregistering marks the dense entry dead (`ids[i].fd = -1`, `pfds[i].fd = -1`) instead of moving entries mid-pass and sets `dirty`. Compaction runs after the passes, or at once when the unregister happens outside dispatch. It is a stable filter: it walks the dense arrays in order, copies each live entry down to the next free index and updates that slot's `index`, so the surviving registrations keep their relative order:
+
+```c
+/* src/core/selector.c */
+static void compact(fd_selector s) {
+    size_t next = 0;
+    for (size_t i = 0; i < s->length; i++) {
+        const selector_id id = s->ids[i];
+        if (id.fd >= 0) {
+            s->pfds[next] = s->pfds[i];
+            s->ids[next] = id;
+            s->slots[id.fd].index = next++;
+        }
+    }
+    s->length = next;
+    s->dirty = false;
+}
+```
+
 - Id-based calls, `selector_set_interest_key` and `selector_notify_block`, return `SELECTOR_STALE` for an old generation (criteria 33, 42). Chapter 6 shows how the resolver relies on this.
 
 ### Close exactly once
 
 ```c
+/* src/core/selector.c */
 selector_status selector_unregister_fd(fd_selector s, int fd) {
     ...
     void (*close_handler)(struct selector_key *) = slot->handler->handle_close;
     struct selector_key key = {.s = s, .fd = fd, .data = slot->data, .id = s->ids[slot->index]};
     s->pfds[slot->index].fd = -1;
     s->ids[slot->index].fd = -1;
-    *slot = (struct slot){.gen = slot->gen + 1};    /* free before the callback runs */
+    *slot = (struct slot){.gen = slot->gen + 1};
     s->count--;
     s->dirty = true;
-    if (close_handler != NULL) close_handler(&key);
-    if (!s->dispatching && !s->destroying && s->dirty) compact(s);
+    s->depth++;
+    if (close_handler != NULL) {
+        close_handler(&key);
+    }
+    if (leave(s)) {
+        return SELECTOR_SUCCESS;
+    }
+    if (!s->dispatching && !s->destroying && s->dirty) {
+        compact(s);
+    }
     return SELECTOR_SUCCESS;
 }
 ```
 
 The slot is cleared *before* `handle_close` runs. If `handle_close` (or anything it calls) unregisters the same descriptor again, it gets `SELECTOR_NOTREG` and nothing runs twice. If it unregisters the session's *other* descriptor, that one closes normally. So `handle_close` runs exactly once per registration on every path (criterion 38, NFR-017).
 
-`selector_destroy` unregisters every live slot in ascending order, then closes the self-pipe and frees its tables. Registrations that a `handle_close` already unregistered are skipped because their slots are free. The `destroying` flag makes a nested `selector_destroy` a no-op and blocks new registrations. Calling `selector_destroy` from inside a callback is defined behaviour: no callback runs on freed selector memory, and each `handle_close` still runs once. (The 0002 design text and the current header still say "not from inside a callback"; the fix being applied makes it safe.)
+`selector_destroy` unregisters every live slot in ascending order, then closes the self-pipe and frees its tables. Registrations that a `handle_close` already unregistered are skipped because their slots are free. The `destroying` flag makes a nested `selector_destroy` a no-op and makes `selector_register` fail.
+
+### Destroy from a callback
+
+A handler may call `selector_destroy`, for example a session that triggers shutdown. Freeing the selector right there would leave the dispatch loop, and every `handle_close` caller, running on freed memory. The selector therefore counts its callback scopes in `depth`: each `selector_select` dispatch and each `handle_close` call made by `selector_unregister_fd` increments it, and `leave` decrements it:
+
+```c
+/* src/core/selector.c */
+/* Ends a callback scope; true when it ran a deferred destroy and s is gone. */
+static bool leave(fd_selector s) {
+    if (--s->depth == 0 && s->destroy_requested && !s->destroying) {
+        release(s);
+        return true;
+    }
+    return false;
+}
+
+void selector_destroy(fd_selector s) {
+    if (s == NULL || s->destroying) {
+        return;
+    }
+    if (s->depth > 0) {
+        s->destroy_requested = true;
+        return;
+    }
+    release(s);
+}
+```
+
+While `depth > 0`, `selector_destroy` only sets `destroy_requested`. The current handler returns normally; no further I/O or timeout handler of that iteration runs; `selector_register` and `selector_select` return `SELECTOR_IARGS`. When the outermost `selector_select` or `selector_unregister_fd` leaves its scope, `release` destroys the selector: every remaining `handle_close` runs once, the pipe is closed and the memory is freed. That call still returns `SELECTOR_SUCCESS`, and `s` is now a dangling pointer. A loop must therefore stop on a flag the handler set (`stop` above), not on the status of `selector_select` (criterion 38, NFR-017).
 
 Ownership rules: the selector owns its tables and its self-pipe, never the caller's descriptors. `handle_close` is where the owner closes its descriptor and frees its `data`.
 
@@ -185,6 +269,7 @@ Ownership rules: the selector owns its tables and its self-pipe, never the calle
 - **Keying anything long-lived by fd.** Use `selector_id`. An fd outlives nothing.
 - **`OP_NOOP` plus a hung-up peer used to spin.** If you write your own backend, keep the `fd = -1` trick.
 - **Calling `selector_select` re-entrantly.** It returns `SELECTOR_IARGS` while dispatching.
+- **Touching the selector after a deferred destroy.** Once a callback has called `selector_destroy`, the selector is gone when the outermost call returns, even though that call reports `SELECTOR_SUCCESS`. Set your stop flag in the same callback.
 
 ## Try it
 
@@ -192,5 +277,7 @@ Ownership rules: the selector owns its tables and its self-pipe, never the calle
 - `registrations_are_validated_and_reused_ids_are_stale`: overflow probes from the audit, `SELECTOR_FDINUSE`, missing handlers, stale ids.
 - `hangup_and_invalid_descriptors_leave_other_registrations_usable`: `POLLHUP` on a read registration, an `OP_NOOP` registration that must not wake, and a closed-without-unregister descriptor (`POLLNVAL`) that is unregistered once.
 - `selector_keeps_more_than_1024_registrations`: raises the soft limit and goes past `FD_SETSIZE` (skips with a message when the hard limit is too low).
+- `growth_during_read_keeps_the_same_registration_write_handler_valid`: a read handler registers fd 512, forcing `realloc` of `slots`, and the same registration's write handler still runs correctly.
+- `destroy_runs_each_handle_close_once_when_one_unregisters_another` and `destroy_from_a_callback_is_deferred_until_the_call_returns`: the second destroys from a `handle_read` (the other ready registration gets no callback, both get `handle_close`) and from a `handle_close` reached through `selector_unregister_fd`.
 
 Next: [4. Wake-ups and deadlines](04-wakeups-and-deadlines.md).

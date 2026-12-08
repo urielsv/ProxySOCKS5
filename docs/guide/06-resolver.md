@@ -9,7 +9,7 @@ So name resolution is the one job that runs on other threads. NFR-001 allows exa
 ## The interface
 
 ```c
-/* src/core/resolver.h */
+/* src/core/resolver.h, condensed, with explanatory comments added */
 struct resolver_config {
     unsigned workers;            /* default 16 */
     unsigned queue_capacity;     /* default 1024 */
@@ -42,7 +42,7 @@ Every function runs on the loop thread. The worker threads are private to `resol
 
 `resolver_new` allocates everything once: `workers + queue_capacity` job slots, a FIFO work ring and a FIFO completion ring of slot indices (each as large as the slot array, so a completion can never overflow), a batch array for draining, and the thread handles (criterion 50). After that, nothing is allocated per job. A free list threads through the unused slots.
 
-`resolver_submit` copies the host (1 to 255 bytes, else `RESOLVER_IARGS`) and the port as text into a free slot, pushes the slot on the work ring and signals a worker. If the queue is at `queue_capacity` or no slot is free it returns `RESOLVER_FULL` at once, and the session answers reply `0x01` (NFR-012, criterion 51). That is the bound: a burst of 5000 name requests costs 5000 immediate failures, not 5000 threads.
+`resolver_submit` copies the host (1 to 255 bytes, else `RESOLVER_IARGS`) and the port as text into a free slot, pushes the slot on the work ring and signals a worker. If the queue is at `queue_capacity` or no slot is free it returns `RESOLVER_FULL` at once, and the session answers reply `0x01` (NFR-012, criterion 51). That is the bound: in a burst of 5000 name requests, those beyond the free slots and the queue limit fail at once instead of each costing a thread.
 
 ### The job lifecycle
 
@@ -59,59 +59,86 @@ Every function runs on the loop thread. The worker threads are private to `resol
 | `DONE` | drain, cancelled | `FREE`, `freeaddrinfo` | loop |
 | `DONE` | drain, not cancelled | `READY`, `selector_notify_block(owner)` | loop |
 | `READY` | `resolver_take` inside `handle_block` | `FREE`, the caller owns `addrs` | loop |
-| `READY` | `handle_block` returned without taking, or the owner is stale | `FREE`, `freeaddrinfo` | loop |
+| `READY` | `handle_block` returned without taking, or the owner is stale or has no `handle_block` | `FREE`, `freeaddrinfo` | loop |
 
 A worker:
 
 ```c
-/* src/core/resolver.c, condensed */
+/* src/core/resolver.c, run_worker, condensed */
 const uint32_t index = pop(&r->work);
+struct job *job = &r->jobs[index];
 job->state = JOB_RUNNING;
-pthread_mutex_unlock(&r->mutex);
+(void)pthread_mutex_unlock(&r->mutex);
 
 struct resolver_result result = {0};
-result.gai_error = r->lookup(job->host, job->port, &hints, &result.addrs);   /* blocks, unlocked */
-...
-pthread_mutex_lock(&r->mutex);
+result.gai_error = r->lookup(job->host, job->port, &hints, &result.addrs);
+result.sys_errno = result.gai_error == EAI_SYSTEM ? errno : 0;
+result.latency_ms = latency_ms(&job->submitted);
+
+(void)pthread_mutex_lock(&r->mutex);
 job->result = result;
 job->state = JOB_DONE;
 push(&r->completed, index);
-pthread_mutex_unlock(&r->mutex);
+(void)pthread_mutex_unlock(&r->mutex);
 selector_wake(r->selector);
 ```
+
+The lookup runs with the mutex released, so a slow `getaddrinfo` holds up nothing but its own worker.
 
 The hints are `AF_UNSPEC`, `SOCK_STREAM` and `AI_NUMERICSERV`, so the port is never looked up as a service name and both IPv4 and IPv6 answers come back (criterion 52).
 
 On the loop, the wake handler (`drain_completed`) copies the whole completion ring into the batch array under the lock, releases the lock, and processes the batch (criterion 53):
 
 ```c
+/* src/core/resolver.c */
 static void complete_job(struct resolver *r, uint32_t index) {
-    lock;
-    if (job->cancelled) { addrs = release_job(r, index); unlock; free_addresses(addrs); return; }
+    (void)pthread_mutex_lock(&r->mutex);
+    struct job *job = &r->jobs[index];
+    if (job->cancelled) {
+        struct addrinfo *addrs = release_job(r, index);
+        (void)pthread_mutex_unlock(&r->mutex);
+        free_addresses(addrs);
+        return;
+    }
     const selector_id owner = job->owner;
     const resolver_job_id id = {.slot = index, .gen = job->generation};
     job->state = JOB_READY;
-    unlock;
+    (void)pthread_mutex_unlock(&r->mutex);
 
-    const selector_status notified = selector_notify_block(r->selector, owner);  /* lock NOT held */
-    if (notified == SELECTOR_STALE) log_emit(LOG_LEVEL_WARN, "...stale descriptor %d", owner.fd);
+    const selector_status notified = selector_notify_block(r->selector, owner);
+    if (notified == SELECTOR_STALE) {
+        log_emit(LOG_LEVEL_WARN, "resolver result belongs to stale descriptor %d", owner.fd);
+    } else if (notified == SELECTOR_IARGS) {
+        log_emit(LOG_LEVEL_WARN, "resolver result for descriptor %d discarded: no block handler",
+                 owner.fd);
+    }
 
-    lock;
-    job = find_job(r, id);                         /* look again: handle_block may have taken it */
+    (void)pthread_mutex_lock(&r->mutex);
+    job = find_job(r, id);
     struct addrinfo *discarded = job != NULL ? release_job(r, index) : NULL;
-    unlock;
+    (void)pthread_mutex_unlock(&r->mutex);
     free_addresses(discarded);
 }
 ```
 
-The session's `handle_block` (through `stm_handler_block`) calls `resolver_take`, which hands over the result exactly once and frees the slot (criterion 54). If it does not, or the owner is gone, the resolver frees the result itself. Either way there is exactly one `freeaddrinfo` per result (NFR-017).
+`selector_notify_block` runs with the lock released. Afterwards the job is looked up again by `{slot, gen}`, because `handle_block` may have taken it with `resolver_take`, which frees the slot and bumps its generation.
+
+The session's `handle_block` (through `stm_handler_block`) calls `resolver_take`, which hands over the result exactly once and frees the slot (criterion 54). If it does not, the owner is gone (`SELECTOR_STALE`, criterion 56), or the owner has no `handle_block` (`SELECTOR_IARGS`), the resolver frees the result itself and, in the last two cases, logs a warning. Either way there is exactly one `freeaddrinfo` per result (NFR-017).
 
 ### Two kinds of identity
 
 Two different races are closed by two generation counters.
 
 - **The owner.** A job remembers its owner as a `selector_id`, not an fd. If the client disconnects and its fd is reused before the answer arrives, `selector_notify_block` returns `SELECTOR_STALE` and the new session never sees the old answer (criterion 56). This is the audit's reproduced fd-keyed bug (chapter 3).
-- **The job.** A `resolver_job_id` is `{slot, gen}`, and a slot's generation is bumped every time it returns to `FREE`. A session that cancels or takes with an id from a previous use of the slot gets `RESOLVER_STALE` instead of acting on someone else's job. Generations start at 1 and skip 0 when they wrap, so an all-zero `resolver_job_id`, the value of a freshly zeroed session struct, never names a live job.
+- **The job.** A `resolver_job_id` is `{slot, gen}`, and a slot's generation is bumped every time it returns to `FREE`. A session that cancels or takes with an id from a previous use of the slot gets `RESOLVER_STALE` instead of acting on someone else's job. `resolver_new` starts every generation at 1, and the bump skips 0 when it wraps, so an all-zero `resolver_job_id`, the value of a freshly zeroed session struct, never names a live job:
+
+```c
+/* src/core/resolver.c */
+/* Generation 0 is reserved so a zero-initialized resolver_job_id never names a job. */
+static uint32_t next_generation(uint32_t generation) {
+    return generation == UINT32_MAX ? 1 : generation + 1;
+}
+```
 
 ### Cancellation
 
@@ -120,11 +147,11 @@ A session that ends while its name resolves (client disconnect, handshake deadli
 - `QUEUED`: removed from the work ring and freed at once; no worker ever sees it.
 - `RUNNING`: the worker cannot be interrupted inside `getaddrinfo`, so the job is only flagged. When it completes, the drain frees the result instead of delivering it.
 - `DONE` but not yet drained: flagged the same way.
-- `READY`, already finished, or an unknown id: `RESOLVER_STALE`.
+- `READY`, already cancelled, already finished, or an unknown id: `RESOLVER_STALE`.
 
 ### Shutdown
 
-`resolver_destroy` sets `stopping`, wakes every worker, removes its wake handler from the selector, joins every worker, and frees every result still held in any state, without calling `handle_block` (criterion 57, FR-012). Joining can wait for the slowest `getaddrinfo` in flight; that is acceptable at shutdown because the loop has stopped serving sessions. If `resolver_destroy` is called from inside a `handle_block` (a session that triggers shutdown), the destroy is deferred until the drain unwinds, because the drain still owns its batch.
+`resolver_destroy` sets `stopping`, wakes every worker, removes its wake handler from the selector, joins every worker, and frees every result still held in any state, without calling `handle_block` (criterion 57, FR-012). Joining can wait for the slowest `getaddrinfo` in flight; that is acceptable at shutdown because the loop has stopped serving sessions. If `resolver_destroy` is called from inside a `handle_block` (a session that triggers shutdown), the destroy is deferred until the drain unwinds, because the drain still owns its batch; the rest of that batch is not delivered. `resolver.h` adds the matching rule: that `handle_block` must not destroy the selector, because the resolver must be gone before its selector is (see the order below).
 
 Order matters: destroy the resolver before the selector, so no worker can call `selector_wake` on a closed pipe (chapter 4).
 
@@ -164,6 +191,8 @@ All in `tests/core/resolver_test.c`; run them under `make tsan` as well (criteri
 - `resolver_delivers_an_owned_address_result_exactly_once`.
 - `queued_running_and_done_jobs_can_be_cancelled_without_delivering_stale_results`: one case per cancellation state.
 - `zeroed_job_id_never_cancels_the_live_job_in_slot_zero`.
+- `host_length_is_bounded_at_255_bytes` and `null_config_uses_defaults_and_empty_pools_are_rejected`.
+- `owner_without_block_handler_has_its_result_freed_and_logged` and `unclaimed_results_are_released_and_shutdown_discards_jobs`.
 - `single_worker_delivers_in_fifo_order` and `several_workers_deliver_every_job_exactly_once`.
 - `owner_can_request_shutdown_while_a_completion_is_being_delivered`: the deferred destroy.
 - `shutdown_joins_a_running_lookup_and_ignores_queued_work`.

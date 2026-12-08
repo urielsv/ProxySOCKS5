@@ -40,7 +40,7 @@ if (n > 0) {
 
 The rules that make it safe (criteria 4 to 9):
 
-- **Advances are checked in every profile.** `buffer_write_adv` and `buffer_read_adv` return `false` and change nothing when asked to move past the span. The course version used `assert`, which vanishes in `release` and `profile` builds because both define `NDEBUG`; a bad advance then corrupted the pointers silently.
+- **Advances are checked in every profile.** `buffer_write_adv` and `buffer_read_adv` return `false` and change nothing when asked to move past the span. The course version used `assert`, which vanishes in `release` and `profile` builds because both define `NDEBUG` (ADR-0016); a bad advance then corrupted the pointers silently.
 - **`size_t` counts.** A `-1` from `recv` cannot be "advanced" by accident: callers check `n > 0` first, and even an unchecked cast becomes `SIZE_MAX`, which the bounds check rejects.
 - **Empty resets.** When the last unread byte is consumed, `buffer_read_adv` moves both pointers back to `data`, so a buffer that keeps up never needs compaction.
 - **Compaction is explicit.** Free space *before* `read` is unreachable until `buffer_compact` moves the unread bytes to the front. The buffer never does that on its own, because moving bytes would invalidate any pointer a caller still holds.
@@ -121,7 +121,7 @@ Two small modules complete the layer. They hold no state and never block.
 - **Never compacting.** A buffer whose reader lags but never empties ends with `buffer_can_write` false while most of it is free. The writer stops reading from its peer and the relay stalls.
 - **Keeping the event pointer.** `parser_feed` reuses `e1`/`e2` on the next call. Copy what you need before feeding the next byte.
 - **Transition order.** The first matching transition wins. Put literals before `PARSER_ANY` in a state.
-- **Trusting `assert` for input checks.** `release` and `profile` define `NDEBUG`. Anything a peer can influence needs a real check.
+- **Trusting `assert` for input checks.** `release` and `profile` define `NDEBUG` (ADR-0016). Anything a peer can influence needs a real check.
 
 ## Try it
 

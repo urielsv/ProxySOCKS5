@@ -15,7 +15,9 @@ A resolver worker thread that finishes a lookup must tell the loop thread, which
 ```c
 /* src/core/selector.c */
 void selector_wake(fd_selector s) {
-    if (s == NULL) return;
+    if (s == NULL) {
+        return;
+    }
     const int saved_errno = errno;
     const char byte = 0;
     ssize_t written;
@@ -30,6 +32,7 @@ void selector_wake(fd_selector s) {
 The read end becomes readable, `poll` returns, and the internal handler drains the pipe and calls the one wake handler registered with `selector_set_wake_handler`:
 
 ```c
+/* src/core/selector.c */
 static void drain_wake(struct selector_key *key) {
     fd_selector s = key->s;
     char bytes[1024];
@@ -37,9 +40,20 @@ static void drain_wake(struct selector_key *key) {
     /* Bound each dispatch even if workers keep writing while the pipe drains. */
     while (remaining != 0) {
         const ssize_t count = read(key->fd, bytes, sizeof bytes);
-        ...                                  /* EINTR: retry; EAGAIN: empty; other: log at warn */
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            log_emit(LOG_LEVEL_WARN, "could not drain selector wake pipe: errno %d", errno);
+        }
+        if (count <= 0) {
+            break;
+        }
+        remaining = (size_t)count >= remaining ? 0 : remaining - (size_t)count;
     }
-    if (s->wake_handler != NULL) s->wake_handler(s->wake_context);
+    if (s->wake_handler != NULL) {
+        s->wake_handler(s->wake_context);
+    }
 }
 ```
 
@@ -58,7 +72,21 @@ Properties that matter:
 
 The classic race: the main loop checks `if (stop) break;`, the signal arrives and sets `stop`, then the loop enters `poll` with no timeout and sleeps forever. The byte in the pipe closes this race. If the signal handler runs before `poll`, the byte is already in the pipe and `poll` returns at once.
 
-If the signal arrives *during* `poll`, `poll` fails with `EINTR`. `selector_select` then polls once more with timeout 0, so the byte the handler just wrote is collected and the wake handler runs in the same call (criterion 41 as amended on the `feat/selector-wake` branch). `socks5d`'s handler sets a `volatile sig_atomic_t` flag and calls `selector_wake` through a pointer stored before the handler is installed (spec 0003).
+If the signal arrives *during* `poll`, `poll` fails with `EINTR`. `selector_select` then polls once more with timeout 0, so the byte the handler just wrote is collected and the wake handler runs in the same call (criterion 41):
+
+```c
+/* src/core/selector.c, in selector_select */
+int ready = poll(s->pfds, (nfds_t)length, poll_timeout(s, now));
+if (ready < 0 && errno == EINTR) {
+    /* A signal handler's wake byte is already queued; collect it without sleeping. */
+    ready = poll(s->pfds, (nfds_t)length, 0);
+}
+if (ready < 0) {
+    return errno == EINTR ? SELECTOR_SUCCESS : SELECTOR_IO;
+}
+```
+
+Only if that second `poll` is interrupted as well does the call return `SELECTOR_SUCCESS` without dispatching; the byte stays in the pipe and the next call collects it. `socks5d`'s handler sets a `volatile sig_atomic_t` flag and calls `selector_wake` through a pointer stored before the handler is installed (spec 0003).
 
 ### `selector_notify_block`
 
@@ -103,38 +131,72 @@ selector_status selector_set_timeout(fd_selector s, int fd, uint32_t ms);   /* 0
 /* src/core/selector.c, condensed */
 selector_status selector_set_timeout(fd_selector s, int fd, uint32_t ms) {
     ...
-    if (ms == 0) { slot->deadline_ns = 0; return SELECTOR_SUCCESS; }
-    if (slot->handler->handle_timeout == NULL) return SELECTOR_IARGS;
-    slot->deadline_ns = monotonic_ns() + (int64_t)ms * NS_PER_MS;
+    if (ms == 0) {
+        slot->deadline_ns = 0;
+        return SELECTOR_SUCCESS;
+    }
+    if (slot->handler->handle_timeout == NULL) {
+        return SELECTOR_IARGS;
+    }
+    const int64_t now = monotonic_ns();
+    if (now < 0) {
+        return SELECTOR_IO;
+    }
+    slot->deadline_ns = now + (int64_t)ms * NS_PER_MS;
     return SELECTOR_SUCCESS;
 }
 ```
 
+The deadline counts from the clock reading that `selector_set_timeout` itself takes, not from the time `poll` last returned (criterion 39). That matters for a deadline re-armed inside a callback: it lands `ms` after the moment of the call, so the deadline pass of the same iteration cannot see it as due.
+
 `selector_select` turns the nearest deadline into the `poll` timeout, rounding *up* to whole milliseconds:
 
 ```c
+/* src/core/selector.c */
 static int poll_timeout(fd_selector s, int64_t now) {
     int64_t earliest = INT64_MAX;
-    for (size_t i = 0; i < s->length; i++) { ... }      /* O(n), like poll itself */
-    if (earliest == INT64_MAX) return -1;               /* no deadline: sleep until I/O */
-    if (earliest <= now) return 0;
+    for (size_t i = 0; i < s->length; i++) {
+        const struct slot *slot = find_id(s, s->ids[i]);
+        if (slot != NULL && slot->deadline_ns != 0 && slot->deadline_ns < earliest) {
+            earliest = slot->deadline_ns;
+        }
+    }
+    if (earliest == INT64_MAX) {
+        return -1;
+    }
+    if (earliest <= now) {
+        return 0;
+    }
     const int64_t ms = (earliest - now - 1) / NS_PER_MS + 1;
     return ms > INT_MAX ? INT_MAX : (int)ms;
 }
 ```
 
-After `poll` returns it reads the clock once, runs the I/O pass, then the deadline pass:
+No deadline gives -1 (sleep until I/O); the scan is O(n), like `poll` itself. After `poll` returns, `selector_select` reads the clock once, runs the I/O pass, then the deadline pass, and each pass stops as soon as a callback requests `selector_destroy` (chapter 3):
 
 ```c
+/* src/core/selector.c, in selector_select */
+for (size_t i = 0; i < length && !s->destroy_requested; i++) {
+    dispatch(s, s->ids[i], s->pfds[i].revents);
+}
+for (size_t i = 0; i < length && !s->destroy_requested; i++) {
+    dispatch_timeout(s, s->ids[i], now);
+}
+```
+
+```c
+/* src/core/selector.c */
 static void dispatch_timeout(fd_selector s, selector_id id, int64_t now) {
     struct slot *slot = find_id(s, id);
     if (slot != NULL && slot->deadline_ns != 0 && slot->deadline_ns <= now) {
-        slot->deadline_ns = 0;                           /* one-shot: clear before calling */
+        slot->deadline_ns = 0;
         struct selector_key key = {.s = s, .fd = id.fd, .data = slot->data, .id = id};
         slot->handler->handle_timeout(&key);
     }
 }
 ```
+
+The deadline is cleared before `handle_timeout` runs, which makes it one-shot.
 
 The pass covers `OP_NOOP` registrations too, so a session in `RESOLVING`, which polls for nothing, still times out (criterion 40). The state machine does not set deadlines itself; each state's `on_arrival` calls `selector_set_timeout` (ADR-0021, chapter 5).
 
@@ -157,7 +219,7 @@ The pass covers `OP_NOOP` registrations too, so a session in `RESOLVING`, which 
 - **Setting a deadline without `handle_timeout`.** It is rejected with `SELECTOR_IARGS` (criterion 39), not silently ignored.
 - **Expecting a periodic timer.** Deadlines are one-shot. Re-arm from `handle_timeout` if you need a period.
 - **Deadlines on a descriptor you are about to unregister.** They vanish with the slot; nothing to clean up.
-- **Base time.** The current code measures `ms` from the clock at the moment `selector_set_timeout` is called. The 0002 design text says "after the current loop time". The difference is at most one iteration's processing time, in the safe direction (later, never earlier).
+- **Base time.** `ms` counts from the clock reading taken inside `selector_set_timeout`, not from the start of the iteration. A deadline set late in a long iteration therefore fires a little later than one measured from the loop time would, never earlier. The same rule lets a resolver result that arrives through the wake handler, after the `RESOLVING` deadline has already passed, re-arm the next phase's deadline and suppress the stale timeout (ADR-0021).
 
 ## Try it
 
@@ -165,5 +227,8 @@ The pass covers `OP_NOOP` registrations too, so a session in `RESOLVING`, which 
 - `wake_keeps_errno_and_does_not_block_when_the_pipe_is_full`: 100 000 wakes on a full pipe coalesce into one call and leave `errno` untouched.
 - `block_notifications_only_dispatch_to_the_live_owner`: a stale `selector_id` gets `SELECTOR_STALE`.
 - `tests/core/selector_timeout_test.c`, `deadlines_wake_poll_even_with_no_io_interest_and_fire_once` and `io_dispatch_can_replace_an_expired_deadline_before_timeout_dispatch` (the "timeouts after I/O" rule as a test).
+- `a_wake_that_rearms_an_expired_deadline_suppresses_its_timeout`: the wake handler re-arms a deadline that is already past, and no timeout fires.
+- `a_deadline_never_fires_early`: the rounded-up `poll` timeout never wakes before the delay.
+- `without_deadlines_one_poll_waits_until_io_is_ready`: with no deadline, one `selector_select` sleeps until a byte arrives.
 
 Next: [5. The state machine](05-state-machine.md).

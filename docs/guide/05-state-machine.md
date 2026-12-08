@@ -13,22 +13,27 @@ A machine is a table of states, indexed by state number:
 ```c
 /* src/core/stm.h */
 struct state_definition {
-    unsigned state;                                         /* must equal its index */
+    unsigned state;
     void (*on_arrival)(unsigned state, struct selector_key *key);
     void (*on_departure)(unsigned state, struct selector_key *key);
-    unsigned (*on_read_ready)(struct selector_key *key);    /* each returns the next state */
+    unsigned (*on_read_ready)(struct selector_key *key);
     unsigned (*on_write_ready)(struct selector_key *key);
     unsigned (*on_block_ready)(struct selector_key *key);
     unsigned (*on_timeout)(struct selector_key *key);
 };
 
 struct state_machine {
-    unsigned initial, error_state, states_count;            /* states_count is a count */
+    unsigned initial;
+    unsigned error_state;
+    unsigned states_count; /* a count: valid states are 0 .. states_count - 1 */
     const struct state_definition *states;
-    const struct state_definition *current;                 /* NULL until the first event */
-    bool closed, departing;
+    const struct state_definition *current; /* NULL until the first event */
+    bool closed;    /* set by stm_handler_close before it runs on_departure */
+    bool departing; /* true while on_departure runs; events do nothing, close skips the hook */
 };
 ```
+
+`states[i].state` must equal `i` (criterion 45), and each event handler returns the next state.
 
 The owner embeds a `struct state_machine` and forwards its five selector callbacks:
 
@@ -69,29 +74,46 @@ static void hello_read_arrival(unsigned state, struct selector_key *key) {
 }
 ```
 
-`RESOLVING` arrives with `OP_NOOP` and the resolve deadline; `CONNECTING` puts the deadline on the attempt socket instead (spec 0003 "States"). Since a registration has one deadline (chapter 4), a state change replaces it.
+`RESOLVING` arrives with `OP_NOOP` and the resolve deadline; `CONNECTING` puts the deadline on the attempt socket instead (spec 0003 "States"). Since a registration has one deadline (chapter 4), a state change replaces it. A self-transition, a handler that returns the current state, runs no hooks, so it leaves the deadline that `on_arrival` set untouched.
+
+### The error state
+
+When a handler is missing or returns an out-of-range state, the engine logs an error naming the state and the event and moves to `error_state` (criterion 47). The rule written in `stm.h`:
+
+> `error_state`'s `on_arrival` must clear interest or end the session, otherwise level-triggered `poll` keeps reporting the same event.
+
+`poll` is level-triggered: a readable descriptor stays readable until someone reads it. An error state that keeps `OP_READ` without a read handler would get the same event on every iteration, fail again, log again and spin. For sessions `error_state` is `DONE`, whose arrival ends the session.
 
 ## The owner-release rule
 
 The terminal state's `on_arrival` usually ends the session: `DONE` calls `socks5_session_end`, which unregisters both descriptors, whose `handle_close` drops the last reference, which frees the session, and the `struct state_machine` inside it.
 
-So after the last callback the engine runs, the memory it was working on may be gone. The rule, for the engine and for anyone who calls it:
+So after the last callback the engine runs, the memory it was working on may be gone. `stm.h` states which callback may do that:
 
-> After a callback that can end the owner's life returns, do not touch the owner.
+> Only `on_arrival` of a transition target may free the owner of the machine; event handlers, the initial arrival and `on_departure` must not, because dispatch reads the machine after them.
 
-The engine follows it in `dispatch`:
+Look at `dispatch` in `src/core/stm.c` to see why. After the initial arrival it reads `stm->closed`; after an event handler it reads `stm->states_count` and `stm->closed`; after `on_departure` it clears `departing` and reads `closed`. Only the arrival of a transition target is the last thing it does:
 
 ```c
-if (!stm->closed) {
-    /* A terminal arrival can release the session that owns the STM. */
-    arrive(stm, next, key);
-    return next;          /* no read of stm after arrive() */
+/* src/core/stm.c, end of dispatch */
+if (!stm->closed && next != old->state) {
+    if (old->on_departure != NULL) {
+        stm->departing = true;
+        old->on_departure(old->state, key);
+        stm->departing = false;
+    }
+    if (!stm->closed) {
+        /* A terminal arrival can release the session that owns the STM. */
+        arrive(stm, next, key);
+        return next;
+    }
 }
+return stm_state(stm);
 ```
 
-and `departing` covers the other re-entrant path: an `on_departure` that closes the machine does not get its hook run a second time by `stm_handler_close`.
+`departing` also covers the other re-entrant path: an `on_departure` that closes the machine does not get its hook run a second time by `stm_handler_close`, and any event that arrives while a departure runs does nothing. Event handlers, the initial arrival and `on_departure` may *close* the machine (through `stm_handler_close`), but must leave freeing the owner to a later arrival or to the owner's `handle_close`.
 
-Callers follow it too: a session's `handle_read` forwards to `stm_handler_read` and returns, without reading the session afterwards. The same rule holds one layer down. The selector reads nothing from a registration after its `handle_close` (chapter 3), and the resolver re-looks-up its job after `handle_block` instead of using a pointer it held before (chapter 6).
+Callers follow the rule too: a session's `handle_read` forwards to `stm_handler_read` and returns, without reading the session afterwards. The same rule holds one layer down. The selector reads nothing from a registration after its `handle_close` (chapter 3), and the resolver re-looks-up its job after `handle_block` instead of using a pointer it held before (chapter 6).
 
 ## Why this design
 
@@ -116,6 +138,8 @@ Other fixes from the audit: `stm.h` defined a global object, so two translation 
 - `tests/core/stm_test.c`, `initial_arrival_transition_timeout_and_close_follow_event_order`: the hook order, including `on_timeout`.
 - `missing_handlers_enter_the_error_state_and_close_before_arrival_has_no_hook`: criteria 47 and 49.
 - `closing_during_departure_does_not_repeat_the_hook`.
+- `error_transitions_log_the_state_and_event` and `returning_the_current_state_runs_no_hooks`.
+- `invalid_state_definitions_are_rejected`: criterion 45 (no states, an out-of-range `initial` or `error_state`, a misordered table).
 - `terminal_arrival_can_dispose_the_owner`: the arrival hook frees the machine; run it under `make asan` to see that nothing reads it afterwards (NFR-017).
 
 Next: [6. The resolver pool](06-resolver.md).

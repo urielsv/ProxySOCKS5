@@ -23,9 +23,7 @@ Read them in order the first time; each one uses the vocabulary of the ones befo
 
 ## Status of the code
 
-At the time of writing the core lives on feature branches that are not merged into `main` yet: `feat/core-buffer`, `feat/parser-engine`, `feat/netutil`, `feat/cli-validators`, `feat/core-log`, `feat/selector-poll`, `feat/selector-wake`, `feat/selector-deadlines`, `feat/session-stm`, `feat/resolver-pool` and `feat/selector-log-sink`. Read a file before merge with `git show origin/feat/<branch>:<path>`. File paths in this guide are the paths those files will have on `main`.
-
-Where review fixes are still landing, the guide describes the intended behaviour and says so.
+The whole core is on `main`: `src/common/`, `src/core/` and their tests under `tests/common/` and `tests/core/`. Every excerpt in this guide is copied from those files, sometimes condensed with `...`, and every behaviour it describes, including the review fixes to destroy-from-a-callback, `EINTR`, deadlines, resolver job ids and log detach, is what the code does today. When the code and this guide disagree, the code and spec 0002 win; fix the guide.
 
 ## Running the tests
 
@@ -40,7 +38,7 @@ build/debug/tests/core/selector_test       # one binary
 CK_VERBOSITY=verbose CK_RUN_CASE=dispatch build/debug/tests/core/selector_test
 ```
 
-`release` and `profile` builds define `NDEBUG`, so an `assert` vanishes there. The core never relies on an `assert` for anything a peer or a command line can reach (spec 0002, "Failure handling").
+`release` and `profile` builds define `NDEBUG` (ADR-0016), so an `assert` vanishes there. The core never relies on an `assert` for anything a peer or a command line can reach (spec 0002, "Failure handling").
 
 ## Conventions
 

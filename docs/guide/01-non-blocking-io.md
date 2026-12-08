@@ -41,7 +41,7 @@ selector: "fd 7 is readable"   ->   handle_read(key)
 
 Readiness is a hint, not a promise. `poll` can report a socket readable and the following `recv` can still return `EAGAIN` (another reader got there first, a checksum failed, a spurious wake-up). Treat `EAGAIN` and `EWOULDBLOCK` as "try later", and check both names because POSIX allows them to differ.
 
-`EINTR` means a signal arrived during the call. The handler returns and the next `poll` retries; it never loops on the spot.
+`EINTR` means a signal arrived during the call. The handler returns and the next `poll` retries; it never loops on the spot. (The selector's own wake-pipe drain is the exception: it retries `read` on `EINTR` inside its 64 KiB budget, chapter 4.)
 
 Each callback does a bounded amount of work, usually a single `recv` or `send`, so one busy peer cannot starve the rest (NFR-006). The same rule appears throughout the core: the wake-pipe drain stops after 64 KiB (chapter 4), a log drain writes at most `PIPE_BUF` bytes (chapter 7), and spec 0003 accepts at most 64 connections per readiness event.
 
@@ -118,9 +118,9 @@ With both in place, `send` on a dead connection returns `EPIPE` and the session 
 
 ## Try it
 
-- `tests/core/selector_test.c`, `nonblocking_socketpair_transfers_a_megabyte_across_iterations`: shrinks `SO_SNDBUF`, writes until `EAGAIN`, and resumes on the next `POLLOUT` until 1 MiB arrives intact (NFR-007).
+- `tests/core/selector_test.c`, `nonblocking_socketpair_transfers_a_megabyte_across_iterations`: shrinks `SO_SNDBUF` to 1 KiB, sends one 8 KiB chunk per `POLLOUT` callback, and checks that at least one send was short or hit `EAGAIN` and that 1 MiB arrives intact across iterations (NFR-007).
 - `tests/core/selector_test.c`, `high_descriptors_and_existing_file_flags_are_supported`: checks that `selector_fd_set_nio` keeps `O_APPEND`.
-- `tests/common/netutil_test.c`, `send_returns_epipe_with_default_sigpipe_disposition`: closes a socketpair peer and expects `EPIPE`, with `SIGPIPE` left at its default action.
+- `tests/common/netutil_test.c`, `send_returns_epipe_with_default_sigpipe_disposition`: configures the sender with `netutil_set_nosigpipe`, closes its socketpair peer and expects `EPIPE`, with `SIGPIPE` left at its default action.
 - `tests/common/buffer_test.c`, `partial_reads_and_writes_resume_in_order`.
 
 Next: [2. Buffer and parser](02-buffer-and-parser.md).
