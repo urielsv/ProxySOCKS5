@@ -8,6 +8,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -18,6 +21,23 @@ struct observations {
     unsigned closes;
     struct selector_key key;
 };
+
+/* Raises the soft RLIMIT_NOFILE to needed, or prints a skip notice and returns false. */
+static bool nofile_at_least(rlim_t needed, const char *what) {
+    struct rlimit limits;
+    ck_assert_int_eq(getrlimit(RLIMIT_NOFILE, &limits), 0);
+    if (limits.rlim_cur >= needed) {
+        return true;
+    }
+    if (limits.rlim_max >= needed) {
+        limits.rlim_cur = needed;
+        if (setrlimit(RLIMIT_NOFILE, &limits) == 0) {
+            return true;
+        }
+    }
+    fprintf(stderr, "skip %s: RLIMIT_NOFILE cannot reach %ju\n", what, (uintmax_t)needed);
+    return false;
+}
 
 static void record_read(struct selector_key *key) {
     struct observations *obs = key->data;
@@ -93,6 +113,7 @@ static void unexpected_write(struct selector_key *key) {
     state->writes++;
 }
 
+/* NFR-017, criterion 34 */
 START_TEST(dispatch_skips_a_replaced_descriptor_until_the_next_poll) {
     fd_selector s = selector_new(1);
     ck_assert_ptr_nonnull(s);
@@ -118,6 +139,7 @@ START_TEST(dispatch_skips_a_replaced_descriptor_until_the_next_poll) {
 }
 END_TEST
 
+/* NFR-006, NFR-007, NFR-017, criteria 35-36 */
 START_TEST(hangup_and_invalid_descriptors_leave_other_registrations_usable) {
     fd_selector s = selector_new(0);
     ck_assert_ptr_nonnull(s);
@@ -141,6 +163,11 @@ START_TEST(hangup_and_invalid_descriptors_leave_other_registrations_usable) {
     ck_assert_uint_eq(quiet.reads, 0);
     ck_assert_uint_eq(bad.reads, 0);
     ck_assert_uint_eq(bad.closes, 1);
+    ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+    ck_assert_uint_eq(hung.reads, 2);
+    ck_assert_uint_eq(quiet.reads, 0);
+    ck_assert_uint_eq(bad.reads, 0);
+    ck_assert_uint_eq(bad.closes, 1);
     selector_destroy(s);
     ck_assert_uint_eq(bad.closes, 1);
     ck_assert_int_eq(close(dead[0]), 0);
@@ -149,20 +176,15 @@ START_TEST(hangup_and_invalid_descriptors_leave_other_registrations_usable) {
 }
 END_TEST
 
+/* NFR-002, C-005, criteria 29, 43 */
 START_TEST(high_descriptors_and_existing_file_flags_are_supported) {
     fd_selector s = selector_new(0);
     int fds[2];
     struct observations obs = {0};
     ck_assert_ptr_nonnull(s);
     ck_assert_int_eq(pipe(fds), 0);
-    struct rlimit limits;
-    ck_assert_int_eq(getrlimit(RLIMIT_NOFILE, &limits), 0);
-    if (limits.rlim_cur <= 1025 && limits.rlim_max > 1025) {
-        limits.rlim_cur = 1026;
-        ck_assert_int_eq(setrlimit(RLIMIT_NOFILE, &limits), 0);
-    }
     int fd = fds[0];
-    if (limits.rlim_cur > 1025) {
+    if (nofile_at_least(1026, "fd 1025 registration")) {
         fd = fcntl(fds[0], F_DUPFD, 1025);
         ck_assert_int_ge(fd, 1025);
     }
@@ -187,7 +209,7 @@ END_TEST
 enum { TRANSFER_LENGTH = 1024 * 1024, CHUNK_LENGTH = 8192 };
 struct transfer {
     size_t sent, received;
-    unsigned writes;
+    unsigned writes, short_sends, would_block;
 };
 
 static void fill_pattern(unsigned char *data, size_t length, size_t offset) {
@@ -205,9 +227,11 @@ static void transfer_write(struct selector_key *key) {
     const ssize_t sent = send(key->fd, data, count, 0);
     if (sent < 0) {
         ck_assert(errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+        transfer->would_block += errno != EINTR;
         return;
     }
     ck_assert_int_gt(sent, 0);
+    transfer->short_sends += (size_t)sent < count;
     transfer->sent += (size_t)sent;
     transfer->writes++;
     if (transfer->sent == TRANSFER_LENGTH) {
@@ -233,6 +257,7 @@ static void transfer_read(struct selector_key *key) {
     transfer->received += count;
 }
 
+/* NFR-007, C-005 */
 START_TEST(nonblocking_socketpair_transfers_a_megabyte_across_iterations) {
     fd_selector s = selector_new(0);
     int fds[2];
@@ -257,6 +282,7 @@ START_TEST(nonblocking_socketpair_transfers_a_megabyte_across_iterations) {
 
     ck_assert_uint_eq(transfer.received, TRANSFER_LENGTH);
     ck_assert_uint_gt(transfer.writes, 1);
+    ck_assert_uint_gt(transfer.short_sends + transfer.would_block, 0);
     selector_destroy(s);
     ck_assert_int_eq(close(fds[0]), 0);
     ck_assert_int_eq(close(fds[1]), 0);
@@ -297,15 +323,8 @@ START_TEST(selector_keeps_more_than_1024_registrations) {
     enum { DESCRIPTORS = 1025, FD_BUDGET = DESCRIPTORS + 32 };
     struct rlimit initial;
     ck_assert_int_eq(getrlimit(RLIMIT_NOFILE, &initial), 0);
-    if (initial.rlim_max < FD_BUDGET) {
+    if (!nofile_at_least(FD_BUDGET, "more than 1024 registrations")) {
         return;
-    }
-    if (initial.rlim_cur < FD_BUDGET) {
-        struct rlimit raised = initial;
-        raised.rlim_cur = FD_BUDGET;
-        if (setrlimit(RLIMIT_NOFILE, &raised) < 0) {
-            return;
-        }
     }
     fd_selector s = selector_new(0);
     ck_assert_ptr_nonnull(s);
