@@ -1,5 +1,7 @@
 # Event-loop core: design
 
+For a narrative explanation of these modules, with diagrams and the reasoning behind each choice, see the [event-loop core guide](../../guide/README.md).
+
 ## Modules touched
 
 All modules are new under `src/` (ADR-0017). `common/` and `core/` compile into one static archive, `build/<profile>/libcore.a`, linked into `bin/socks5d`, `bin/socks5ctl` and every test binary (ADR-0020, ADR-0023). Includes are written from `src/` (`#include "common/buffer.h"`, `-Isrc`). Each module's `.c` includes its own header first, which keeps every header self-contained (criterion 2). Public symbols carry the module prefix; everything else is `static`.
