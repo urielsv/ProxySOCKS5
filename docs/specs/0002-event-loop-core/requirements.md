@@ -61,7 +61,7 @@ Both programs (`socks5d` and `socks5ctl`) need the same foundation: bounded byte
 ### netutil
 
 15. `netutil_sockaddr_format` MUST write `a.b.c.d:port` for IPv4, `[addr]:port` for IPv6 (including IPv4-mapped), and `-` for NULL or unknown families; it MUST always NUL-terminate when `size > 0`, MUST write nothing when `size == 0`, and MUST return the length the full text needs so truncation is detectable (FR-041, NFR-016).
-16. `netutil_parse_ip` MUST accept exactly what `inet_pton` accepts for `AF_INET` and `AF_INET6` and fill a `sockaddr_storage` with the given port, without calling the resolver (FR-016, ADR-0020).
+16. `netutil_parse_ip` MUST reject IPv6 zone suffixes on all platforms. For unscoped addresses, it MUST accept exactly what `inet_pton` accepts for `AF_INET` and `AF_INET6` and fill a `sockaddr_storage` with the given port without calling the resolver (FR-016, ADR-0020).
 17. `netutil_set_nosigpipe` MUST prevent `SIGPIPE` on a socket where the platform offers `SO_NOSIGPIPE`, and `NETUTIL_SEND_FLAGS` MUST carry `MSG_NOSIGNAL` where the platform defines it, so writing to a reset socket returns `EPIPE` instead of killing the process (NFR-023, ADR-0011).
 18. `src/common/` and `src/core/` MUST NOT contain a blocking read, write, send or recv helper (C-005).
 
@@ -93,9 +93,9 @@ Both programs (`socks5d` and `socks5ctl`) need the same foundation: bounded byte
 36. WHEN `poll` reports `POLLNVAL` THE selector MUST log an error and unregister that registration (calling `handle_close`), and MUST keep serving every other registration (NFR-006).
 37. WHEN `poll` fails with `EINTR` THE selector MUST return `SELECTOR_SUCCESS` without dispatching; any other `poll` failure MUST return `SELECTOR_IO` (NFR-007).
 38. `selector_unregister_fd` MUST call `handle_close` exactly once per registration, and `selector_destroy` MUST do so for every remaining registration, including registrations unregistered from inside another `handle_close`; the selector MUST NOT close caller descriptors (NFR-017).
-39. `selector_set_timeout(s, fd, ms)` MUST set a one-shot deadline `ms` milliseconds after the current loop time, and 0 MUST clear it; a deadline MUST be rejected with `SELECTOR_IARGS` when the handler has no `handle_timeout` (NFR-008).
+39. `selector_set_timeout(s, fd, ms)` MUST set a one-shot deadline `ms` milliseconds after the monotonic clock reading taken by the call, and 0 MUST clear it; a deadline MUST be rejected with `SELECTOR_IARGS` when the handler has no `handle_timeout` (NFR-008).
 40. WHEN a registration's deadline has passed THE selector MUST clear it and call `handle_timeout` once in that iteration, also for `OP_NOOP` registrations; the `poll` timeout MUST be the time to the nearest deadline, or infinite when there is none (NFR-008, ADR-0017, ADR-0021).
-41. `selector_wake` MUST be callable from any thread and from a signal handler, MUST NOT block (a full self-pipe means a wake-up is already pending), and MUST make a sleeping `selector_select` return after running the wake handler set with `selector_set_wake_handler` (ADR-0003, FR-012).
+41. `selector_wake` MUST be callable from any thread and from a signal handler, MUST NOT block (a full self-pipe means a wake-up is already pending), and MUST make a sleeping `selector_select` return after running the wake handler set with `selector_set_wake_handler`, in the same call also when the wake comes from a signal handler that interrupts `poll` (ADR-0003, FR-012).
 42. `selector_notify_block(s, id)` MUST run on the loop thread, call `handle_block` of the registration only when its generation matches, and return `SELECTOR_STALE` otherwise (NFR-017, ADR-0004).
 43. `selector_fd_set_nio` MUST add `O_NONBLOCK` to the descriptor's existing file status flags (`F_GETFL`/`F_SETFL`) (C-005).
 44. A single `selector_select` MUST dispatch each ready registration at most once per event kind (NFR-006).
@@ -146,7 +146,7 @@ Each defect from the course-module audit becomes a red test first (audit "cross-
 | IPv6 port indistinguishable from address | audit netutils | 15 (brackets) |
 | `sock_blocking_write`/`sock_blocking_copy` block, mishandle `EAGAIN`, `EINTR`, empty buffers and read errors | audit netutils | 18 (not ported) |
 | `MSG_NOSIGNAL` versus `SO_NOSIGPIPE` | audit netutils, ADR-0011 | 17, socketpair test writes after peer close |
-| IPv6 literal with zone (`fe80::1%en0`), `1.2.3` shorthand, leading zeros | FR-016 | 16 (whatever `inet_pton` rejects is not a literal) |
+| IPv6 literal with zone (`fe80::1%en0`), `1.2.3` shorthand, leading zeros | FR-016 | 16 (zone suffixes are always rejected; other literals follow `inet_pton`) |
 | Stale `ERANGE` rejects a valid port; port 0 accepted; message says 65536 | audit args | 19 |
 | Empty, over-long, control-character or space-containing usernames; password containing `:` | audit args, NFR-013 | 21 |
 | Parser `exit()`s and writes into `argv` | audit args | 21, 22 |
