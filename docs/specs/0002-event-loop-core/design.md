@@ -350,7 +350,7 @@ enum resolver_status resolver_take(struct resolver *r, resolver_job_id id, struc
 enum resolver_status resolver_cancel(struct resolver *r, resolver_job_id id);
 ```
 
-`resolver_new` installs its drain function with `selector_set_wake_handler`, so a selector has at most one resolver. `socks5ctl` never creates one (ADR-0020). The defaults are starting points; 0006's stress runs set the final values (ADR-0004). Workers and the main program link with `-pthread` (0001 Makefile).
+`resolver_new` installs its drain function with `selector_set_wake_handler`, so a selector has at most one resolver. Every `resolver_*` function is loop-thread only. `resolver_destroy` called from `handle_block` is deferred until the drain unwinds, so that callback must not destroy the selector. `socks5ctl` never creates one (ADR-0020). The defaults are starting points; 0006's stress runs set the final values (ADR-0004). Workers and the main program link with `-pthread` (0001 Makefile).
 
 ### `core/logsink`
 
@@ -415,7 +415,7 @@ enum job_state { JOB_FREE, JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_READY };
 
 struct job {
     enum job_state   state;
-    uint32_t         gen;                 /* bumped when the slot returns to FREE */
+    uint32_t         gen;                 /* starts at 1, bumped when the slot returns to FREE, skips 0 */
     bool             cancelled;
     selector_id      owner;
     char             host[256];
@@ -438,7 +438,7 @@ struct job {
 | `READY` | `resolver_take` inside `handle_block` | `FREE`, caller owns `addrs` | loop |
 | `READY` | `handle_block` returned without take, or `SELECTOR_STALE` | `FREE`, `freeaddrinfo` (+ warn on stale) | loop |
 
-One mutex guards the work ring, the completion ring, `state` and `cancelled`; one condition variable wakes workers. A worker writes `result` only while `RUNNING`; the loop reads it only after taking the job off the completion ring under the mutex, so the mutex orders every access (TSan, criterion 58). Drain copies the completion ring into a preallocated loop-only array under the lock and processes it unlocked, so `handle_block` never runs with the lock held. Both rings hold slot indices and have the capacity of the slot array, so a completion can never overflow. A job id is `{slot, gen}`; a mismatched `gen` or a state other than the expected one returns `RESOLVER_STALE`.
+One mutex guards the work ring, the completion ring, `state` and `cancelled`; one condition variable wakes workers. A worker writes `result` only while `RUNNING`; the loop reads it only after taking the job off the completion ring under the mutex, so the mutex orders every access (TSan, criterion 58). Drain copies the completion ring into a preallocated loop-only array under the lock and processes it unlocked, so `handle_block` never runs with the lock held. Both rings hold slot indices and have the capacity of the slot array, so a completion can never overflow. A job id is `{slot, gen}`; a mismatched `gen` or a state other than the expected one returns `RESOLVER_STALE`. Generations start at 1 and skip 0 on wrap, so a zeroed id (a session that never submitted) never matches a live job.
 
 Workers are created with every signal blocked (`pthread_sigmask` around `pthread_create`, then restored), so `SIGINT`/`SIGTERM` reach the loop thread.
 
@@ -470,8 +470,10 @@ A byte ring of `LOG_RING_SIZE` with head and tail. `log_emit` in ring mode appen
 | `selector_notify_block` for an old generation | `SELECTOR_STALE` | Caller frees its own result |
 | `selector_set_wake_handler` while a handler is set | `SELECTOR_IARGS` | Existing handler kept; `NULL` clears it first |
 | stm handler missing or out-of-range next state | Logged at error, `error_state` | `on_departure`/`on_arrival` run as for any transition |
-| `resolver_new`: allocation or `pthread_create` fails | NULL | Signal to and join the workers already started, free slots |
+| `resolver_new`: allocation, `pthread_create` or signal-mask restore fails | NULL (a failed restore is logged) | Signal to and join the workers already started, free slots |
 | `resolver_submit`: rings full | `RESOLVER_FULL` | None; the session replies `0x01` (NFR-012) |
+| `resolver_submit`: `clock_gettime` fails | `RESOLVER_FULL` | None; the session replies `0x01` as for any lack of capacity |
+| Drain: `selector_notify_block` → `SELECTOR_IARGS` (owner has no `handle_block`) | Warning logged | `freeaddrinfo`; the slot returns to `FREE` |
 | `getaddrinfo` fails | `DONE` with `gai_error` (and `sys_errno` for `EAI_SYSTEM`), `addrs = NULL` | Session maps it to `0x04` (FR-007, 0003) |
 | Client gone during resolution | `resolver_cancel` | Per the job table; exactly one `freeaddrinfo` |
 | `resolver_destroy` with jobs in flight | Workers joined | `freeaddrinfo` for every `DONE`/`READY` job; no `handle_block` |
