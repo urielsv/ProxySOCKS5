@@ -184,6 +184,7 @@ Leveled operational log on stderr (NFR-021), with two modes. **Direct mode** (be
 
 enum log_level { LOG_LEVEL_ERROR, LOG_LEVEL_WARN, LOG_LEVEL_INFO, LOG_LEVEL_DEBUG };
 enum log_drain_status { LOG_DRAIN_EMPTY, LOG_DRAIN_MORE, LOG_DRAIN_ERROR };
+enum log_detach_mode { LOG_DETACH_FLUSH, LOG_DETACH_DISCARD };
 
 #define LOG_LINE_MAX 512
 #define LOG_RING_SIZE 16384
@@ -203,10 +204,14 @@ const char *log_level_name(enum log_level level);
 void        log_emit(enum log_level level, const char *fmt, ...) LOG_PRINTF(2, 3);
 
 void        log_attach(void (*notify)(void *ctx), void *ctx);   /* enter ring mode */
-void        log_detach(void);                                    /* flush ring with direct writes, leave ring mode */
+void        log_detach(enum log_detach_mode mode);              /* leave ring mode; see below */
 bool        log_pending(void);
 enum log_drain_status log_drain(void);                           /* one write of <= PIPE_BUF bytes to fd */
+int         log_descriptor(void);                                /* the fd given to log_init */
+void       *log_attachment(void (*notify)(void *ctx));           /* ctx if attached with this notify, else NULL */
 ```
+
+`log_detach(LOG_DETACH_FLUSH)` writes the whole ring with direct writes, continuing after partial writes and `EINTR`, then writes `warn: <n> log lines dropped` if any line was dropped since the last report. It stops at the first other error (including `EAGAIN`, so the caller makes the descriptor blocking first) and discards the rest. `log_detach(LOG_DETACH_DISCARD)` drops the ring and the count without writing. Both leave ring mode. `log_descriptor` and `log_attachment` let `logsink` check that it attaches to the log's own descriptor and find its sink without a second global.
 
 Line format: `2026-12-04T15:02:11.042Z socks5d warn: <message>`. The message is formatted with `vsnprintf` into a `LOG_LINE_MAX` stack buffer, sanitised (bytes `< 0x20` and `0x7F` become `?`), and truncated with `...`. The log never receives passwords: callers log usernames and addresses only, and no log call takes a password argument (NFR-011, checked in review).
 
@@ -354,10 +359,20 @@ The selector side of the log's ring mode, shared by both programs.
 #include "core/selector.h"
 
 selector_status logsink_attach(fd_selector s, int fd);   /* registers fd with OP_NOOP, then log_attach */
-void            logsink_detach(fd_selector s);           /* log_detach, then unregisters */
+void            logsink_detach(fd_selector s);           /* restore flags, flush, then unregister */
 ```
 
-The log's notify callback sets `OP_WRITE` on the sink registration; `handle_write` calls `log_drain` and drops back to `OP_NOOP` on `LOG_DRAIN_EMPTY`. On `LOG_DRAIN_ERROR` (`EPIPE`, `EBADF`) it detaches, so later lines fall back to direct mode, where a failing `write` is ignored.
+`logsink_attach` saves `fcntl(fd, F_GETFL)` and sets `O_NONBLOCK`. The flag lives on the open file description, which stderr shares with the parent shell or terminal, so the normal detach puts it back.
+
+The log's notify callback sets `OP_WRITE` on the sink registration; `handle_write` calls `log_drain` and drops back to `OP_NOOP` on `LOG_DRAIN_EMPTY`. The sink records why its registration ends, and `handle_close` acts on it:
+
+| Path | Ring | Descriptor flags |
+|---|---|---|
+| `logsink_detach`, called after the loop stops | `log_detach(LOG_DETACH_FLUSH)` once the flags are restored, then unregister | Restored first, so the flush blocks |
+| `log_drain` → `LOG_DRAIN_ERROR` (`EPIPE`, `EBADF`) | `log_detach(LOG_DETACH_DISCARD)` | Untouched |
+| `selector_set_interest_key` fails, `POLLNVAL`, or `selector_destroy` with the sink registered | `log_detach(LOG_DETACH_DISCARD)` | Untouched: the number may already name another file, and keeping `O_NONBLOCK` stops later direct writes from blocking the loop |
+
+After any path, later lines go out in direct mode, where a failing `write` is ignored.
 
 ## Data and state
 
@@ -468,6 +483,7 @@ A byte ring of `LOG_RING_SIZE` with head and tail. `log_emit` in ring mode appen
 | `resolver_destroy` with jobs in flight | Workers joined | `freeaddrinfo` for every `DONE`/`READY` job; no `handle_block` |
 | `log_drain` → `EAGAIN`/`EINTR` | `LOG_DRAIN_MORE` | Bytes kept |
 | `log_drain` → `EPIPE`/`EBADF`/other | `LOG_DRAIN_ERROR` | `logsink` detaches; ring discarded |
+| Flush on normal detach fails | Rest of the ring and the drop count discarded | Descriptor flags still restored |
 | Ring full | Line dropped, counted | Count reported in the next line |
 | Direct-mode `write` short or failed | Rest of the line dropped | — |
 | `cli_*` invalid input | `cli_status` | Output untouched |
@@ -495,11 +511,11 @@ Unit tests with `check`, one binary per test file, all run by `make test` and un
 - **parser_test**: feed all 256 byte values to a parser using `parser_no_classes()` (ASan catches index 255); no-match after a match returns `PARSER_EVENT_NO_MATCH`; `parser_definition_valid` rejects each malformed shape; a small reference definition fed whole, byte by byte and in 100 seeded random splits gives identical event sequences.
 - **netutil_test**: IPv4, IPv6, IPv4-mapped, NULL, `AF_UNIX`; every buffer size from 0 to full length + 1 under ASan, checking termination and return value; `netutil_parse_ip` accepts `1.2.3.4`, `::1`, `::ffff:1.2.3.4` and rejects `1.2.3`, `256.0.0.1`, `fe80::1%en0`, `""`, `example.org`; SIGPIPE test: socketpair, close the peer, `send` with `NETUTIL_SEND_FLAGS` after `netutil_set_nosigpipe` returns `EPIPE` with `SIGPIPE` left at its default action.
 - **cli_test**: ports `0`, `1`, `65535`, `65536`, `-1`, `+1`, ` 1`, `1 `, `1x`, `""`, a 30-digit overflow, a valid port with `errno = ERANGE` preset; credentials with `:` in the password, empty user, empty password, 255 and 256 bytes, space, tab, `0x7F`, `0x80`; `argv` buffer unchanged after parsing.
-- **log_test** (log writes to a pipe): format and level filtering; `log_level_parse` with valid names, `INFO`, `""`, `warning`; a message with `\n`, `\x1b` and `\x7f` sanitised; a 2000-byte message truncated to 512 with `...`; ring mode: no `write` happens during `log_emit` (pipe stays empty), notify fires once on empty → non-empty, overflow drops whole lines and reports the count, `log_drain` with a full non-blocking pipe returns `LOG_DRAIN_MORE` and loses nothing, `log_drain` on a pipe whose reader closed returns `LOG_DRAIN_ERROR` (SIGPIPE ignored in the test).
+- **log_test** (log writes to a pipe): format and level filtering; `log_level_parse` with valid names, `INFO`, `""`, `warning`; a message with `\n`, `\x1b` and `\x7f` sanitised; a 2000-byte message truncated to 512 with `...`; ring mode: no `write` happens during `log_emit` (pipe stays empty), notify fires once on empty → non-empty, overflow drops whole lines and reports the count, `log_drain` with a full non-blocking pipe returns `LOG_DRAIN_MORE` and loses nothing, `log_drain` on a pipe whose reader closed returns `LOG_DRAIN_ERROR` until the ring is discarded (SIGPIPE ignored in the test), odd-length lines wrapping the ring after a partial drain arrive whole and in order, a line that fits only without its drop report is dropped and counted.
 - **selector_test** (socketpairs, pipes): `selector_new(0)` then register fd 2 (audit #1); `selector_set_interest(s, 900, …)` → `SELECTOR_NOTREG`; double register → `SELECTOR_FDINUSE`; `OP_READ` without `handle_read` → `SELECTOR_IARGS`; growth past 1024 descriptors after raising the soft `RLIMIT_NOFILE` to 2048 (skipped with a message when the hard limit is lower); a read handler that accepts/creates an fd above capacity (forcing `realloc`) and the old entry's write handler is not called on freed memory; a handler that closes fd *k*, then `dup`s to reuse *k* and registers it, and the new registration gets no event from that `poll`; `POLLHUP` with `OP_NOOP` does not spin (iteration count bounded over 50 ms); `POLLHUP` with `OP_READ` reaches `handle_read`; `POLLNVAL` (close without unregister) unregisters it and a second registration still works; `handle_close` count is exactly one through unregister, destroy, and destroy where one `handle_close` unregisters another fd; `selector_fd_set_nio` keeps `O_APPEND`; `selector_notify_block` with a stale id returns `SELECTOR_STALE`; `selector_wake` from a second thread and from a `SIGUSR1` handler returns a blocked `selector_select`; partial writes: a socketpair with `SO_SNDBUF` at the minimum, a writer that writes until `EAGAIN` under `OP_WRITE`, a reader on the other side, and 1 MiB arrives intact; fairness: two ready registrations each get one callback per iteration.
 - **selector_timeout_test**: deadlines of 20 and 40 ms fire in order and once; 0 clears; a deadline re-armed from `handle_read` in the same iteration does not fire; an `OP_NOOP` registration's deadline fires; `selector_set_timeout` without `handle_timeout` → `SELECTOR_IARGS`; `poll` sleeps (no busy loop) when no deadline is set and nothing is ready (wake from another thread after 50 ms; iteration count is 1).
 - **stm_test**: port the course test with `states_count = 3` and `initial` = the last state; `stm_init` rejections; `on_arrival` of the initial state runs on the first event; out-of-range return and missing handler go to `error_state` with an error logged; `stm_handler_timeout`; close twice runs `on_departure` once; close before any event runs no hook; `link_a.c` + `link_b.c` both include `stm.h` and every other header and link.
 - **resolver_test** (also built with `make tsan`): `localhost` and a numeric host resolve; nonexistent `.invalid` name gives a non-zero `gai_error`; FIFO completion with one worker; queue full → `RESOLVER_FULL` (one worker blocked by a test hook, queue capacity 2); cancel in each state (`QUEUED`, `RUNNING`, `DONE` before drain) delivers nothing and frees once (valgrind and ASan leak checks); unregistering the owner without cancelling gives `SELECTOR_STALE`, a warning, and no leak; `handle_block` that does not call `resolver_take` leaks nothing; `resolver_take` twice → `RESOLVER_STALE`; `resolver_destroy` with queued and running jobs joins and frees; a `SIGUSR1` sent to the process lands on the loop thread. Blocking, ordering and failure cases use a `resolver_config.lookup` stub that waits on a test-owned condition variable and returns either an `EAI_*` code or the result of a real `getaddrinfo("127.0.0.1", …)` call, so `freeaddrinfo` stays valid on every path.
-- **logsink_test**: attached to a selector with a pipe as fd, lines emitted from a handler arrive after the next iterations; a full pipe keeps the loop responsive; closing the reader detaches the sink.
+- **logsink_test**: attached to a selector with a pipe as fd, lines emitted from a handler arrive after the next iterations; a full pipe keeps the loop responsive; closing the reader detaches the sink; a normal detach onto a full pipe, interrupted by a signal, restores blocking mode and delivers every line plus the drop count; a normal detach after the reader closed discards and restores the flags; `POLLNVAL` discards and leaves ring mode.
 
 Conformance, e2e and stress cover these modules indirectly through 0003, 0005 and 0006.

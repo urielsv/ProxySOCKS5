@@ -221,11 +221,30 @@ enum log_drain_status log_drain(void) {
     return LOG_DRAIN_ERROR;
 }
 
-void log_detach(void) {
-    while (logger.attached && log_pending()) {
-        const size_t before = logger.used;
-        if (log_drain() != LOG_DRAIN_MORE || logger.used == before) {
-            break;
+static bool flush_ring(void) {
+    while (log_pending()) {
+        size_t count = sizeof logger.ring - logger.tail;
+        if (count > logger.used) {
+            count = logger.used;
+        }
+        const ssize_t written = write(logger.fd, logger.ring + logger.tail, count);
+        if (written > 0) {
+            logger.tail = (logger.tail + (size_t)written) % sizeof logger.ring;
+            logger.used -= (size_t)written;
+        } else if (written == 0 || errno != EINTR) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void log_detach(enum log_detach_mode mode) {
+    if (mode == LOG_DETACH_FLUSH && logger.attached && !logger.failed && flush_ring() &&
+        logger.dropped != 0) {
+        char notice[LOG_LINE_MAX + 1];
+        const size_t length = format_drop_notice(notice, "%zu log lines dropped", logger.dropped);
+        if (length != 0) {
+            write_direct(notice, length);
         }
     }
     logger.attached = false;

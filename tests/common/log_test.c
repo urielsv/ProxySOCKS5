@@ -116,7 +116,7 @@ START_TEST(a_line_that_fits_only_without_the_drop_report_is_dropped_too) {
     const char *notice = strstr(output, " socks5d warn: 2 log lines dropped\n");
     ck_assert_ptr_nonnull(notice);
     ck_assert_ptr_nonnull(strstr(notice, " socks5d info: resumed\n"));
-    log_detach();
+    log_detach(LOG_DETACH_DISCARD);
     ck_assert_int_eq(close(fds[0]), 0);
     ck_assert_int_eq(close(fds[1]), 0);
     log_init("socks5", STDERR_FILENO);
