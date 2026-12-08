@@ -10,7 +10,7 @@ All modules are new under `src/` (ADR-0017). `common/` and `core/` compile into 
 src/common/  util.h  buffer.{c,h}  parser.{c,h}  netutil.{c,h}  cli.{c,h}  log.{c,h}
 src/core/    selector.{c,h}  stm.{c,h}  resolver.{c,h}  logsink.{c,h}
 tests/common/  buffer_test.c  parser_test.c  netutil_test.c  cli_test.c  log_test.c
-tests/core/    selector_test.c  selector_timeout_test.c  stm_test.c  resolver_test.c  logsink_test.c
+tests/core/    selector_test.c  selector_wake_test.c  selector_timeout_test.c  stm_test.c  resolver_test.c  logsink_test.c
                link_a.c  link_b.c   (one binary: both include every header, criterion 3)
 ```
 
@@ -186,6 +186,7 @@ Leveled operational log on stderr (NFR-021), with two modes. **Direct mode** (be
 
 enum log_level { LOG_LEVEL_ERROR, LOG_LEVEL_WARN, LOG_LEVEL_INFO, LOG_LEVEL_DEBUG };
 enum log_drain_status { LOG_DRAIN_EMPTY, LOG_DRAIN_MORE, LOG_DRAIN_ERROR };
+enum log_detach_mode { LOG_DETACH_FLUSH, LOG_DETACH_DISCARD };
 
 #define LOG_LINE_MAX 512
 #define LOG_RING_SIZE 16384
@@ -205,10 +206,14 @@ const char *log_level_name(enum log_level level);
 void        log_emit(enum log_level level, const char *fmt, ...) LOG_PRINTF(2, 3);
 
 void        log_attach(void (*notify)(void *ctx), void *ctx);   /* enter ring mode */
-void        log_detach(void);                                    /* flush ring with direct writes, leave ring mode */
+void        log_detach(enum log_detach_mode mode);              /* leave ring mode; see below */
 bool        log_pending(void);
 enum log_drain_status log_drain(void);                           /* one write of <= PIPE_BUF bytes to fd */
+int         log_descriptor(void);                                /* the fd given to log_init */
+void       *log_attachment(void (*notify)(void *ctx));           /* ctx if attached with this notify, else NULL */
 ```
+
+`log_detach(LOG_DETACH_FLUSH)` writes the whole ring with direct writes, continuing after partial writes and `EINTR`, then writes `warn: <n> log lines dropped` if any line was dropped since the last report. It stops at the first other error (including `EAGAIN`, so the caller makes the descriptor blocking first) and discards the rest. `log_detach(LOG_DETACH_DISCARD)` drops the ring and the count without writing. Both leave ring mode. `log_descriptor` and `log_attachment` let `logsink` check that it attaches to the log's own descriptor and find its sink without a second global.
 
 Line format: `2026-12-04T15:02:11.042Z socks5d warn: <message>`. The message is formatted with `vsnprintf` into a `LOG_LINE_MAX` stack buffer, sanitised (bytes `< 0x20` and `0x7F` become `?`), and truncated with `...`. The log never receives passwords: callers log usernames and addresses only, and no log call takes a password argument (NFR-011, checked in review).
 
@@ -251,7 +256,7 @@ typedef struct fd_handler {
 
 const char     *selector_error(selector_status st);
 fd_selector     selector_new(size_t initial_capacity);       /* NULL on failure, nothing leaked */
-void            selector_destroy(fd_selector s);              /* NULL-safe; not from inside a callback */
+void            selector_destroy(fd_selector s);              /* NULL-safe; deferred inside a callback */
 selector_status selector_register(fd_selector s, int fd, const fd_handler *h,
                                   fd_interest interest, void *data, selector_id *id_out);
 selector_status selector_unregister_fd(fd_selector s, int fd);
@@ -266,7 +271,7 @@ size_t          selector_count(const fd_selector s);                         /* 
 int             selector_fd_set_nio(int fd);                                 /* F_GETFL | O_NONBLOCK */
 ```
 
-Only `selector_wake` is thread-safe. It is a single `write` of one byte to the non-blocking write end of the self-pipe, which makes it async-signal-safe; `EAGAIN` is ignored because a byte is already pending. `socks5d`'s `SIGINT`/`SIGTERM` handler sets a `volatile sig_atomic_t` flag and calls `selector_wake` through a pointer stored before the handler is installed (0003). The self-pipe's read end is an internal registration, so it counts in `selector_count`.
+Only `selector_wake` is thread-safe. It is a single `write` of one byte to the non-blocking write end of the self-pipe, which makes it async-signal-safe; `EAGAIN` is ignored because a byte is already pending. `socks5d`'s `SIGINT`/`SIGTERM` handler sets a `volatile sig_atomic_t` flag and calls `selector_wake` through a pointer stored before the handler is installed (0003). The self-pipe's read end is an internal registration, so it counts in `selector_count`. Every producer, thread or signal handler, must stop before `selector_destroy` closes the pipe.
 
 ### `core/stm`
 
@@ -293,7 +298,8 @@ struct state_machine {
     unsigned states_count;                 /* a count: valid states are 0 .. states_count - 1 */
     const struct state_definition *states;
     const struct state_definition *current; /* NULL until the first event */
-    bool closed;
+    bool closed;                           /* set by close before it runs on_departure */
+    bool departing;                        /* true while on_departure runs */
 };
 
 bool     stm_init(struct state_machine *stm);
@@ -305,7 +311,12 @@ unsigned stm_handler_timeout(struct state_machine *stm, struct selector_key *key
 void     stm_handler_close(struct state_machine *stm, struct selector_key *key);
 ```
 
-Each per-session `fd_handler` forwards its five callbacks to these (0003). The state machine does not set deadlines; the session's `on_arrival` calls `selector_set_timeout` with the phase deadline (ADR-0021).
+Each per-session `fd_handler` forwards its five callbacks to these (0003). The state machine does not set deadlines; the session's `on_arrival` calls `selector_set_timeout` with the phase deadline (ADR-0021). A self-transition runs no hooks, so it does not reset that deadline.
+
+`closed` and `departing` are public because the session embeds the struct by value; only the state machine writes them. Rules for state authors, also written in `stm.h`:
+
+- **Owner release.** Only `on_arrival` of a transition target (the terminal arrival, e.g. DONE) may free the session that owns the state machine (after `stm_handler_close`). Event handlers, the initial `on_arrival` and `on_departure` may close the machine but must not free it, because dispatch reads the machine after they return.
+- **Error state.** `on_arrival` of `error_state` must clear the session's interest or end the session; otherwise level-triggered `poll` keeps reporting the event and the loop spins.
 
 ### `core/resolver`
 
@@ -346,7 +357,7 @@ enum resolver_status resolver_take(struct resolver *r, resolver_job_id id, struc
 enum resolver_status resolver_cancel(struct resolver *r, resolver_job_id id);
 ```
 
-`resolver_new` installs its drain function with `selector_set_wake_handler`, so a selector has at most one resolver. `socks5ctl` never creates one (ADR-0020). The defaults are starting points; 0006's stress runs set the final values (ADR-0004). Workers and the main program link with `-pthread` (0001 Makefile).
+`resolver_new` installs its drain function with `selector_set_wake_handler`, so a selector has at most one resolver. Every `resolver_*` function is loop-thread only. `resolver_destroy` called from `handle_block` is deferred until the drain unwinds, so that callback must not destroy the selector. `socks5ctl` never creates one (ADR-0020). The defaults are starting points; 0006's stress runs set the final values (ADR-0004). Workers and the main program link with `-pthread` (0001 Makefile).
 
 ### `core/logsink`
 
@@ -356,10 +367,20 @@ The selector side of the log's ring mode, shared by both programs.
 #include "core/selector.h"
 
 selector_status logsink_attach(fd_selector s, int fd);   /* registers fd with OP_NOOP, then log_attach */
-void            logsink_detach(fd_selector s);           /* log_detach, then unregisters */
+void            logsink_detach(fd_selector s);           /* restore flags, flush, then unregister */
 ```
 
-The log's notify callback sets `OP_WRITE` on the sink registration; `handle_write` calls `log_drain` and drops back to `OP_NOOP` on `LOG_DRAIN_EMPTY`. On `LOG_DRAIN_ERROR` (`EPIPE`, `EBADF`) it detaches, so later lines fall back to direct mode, where a failing `write` is ignored.
+`logsink_attach` saves `fcntl(fd, F_GETFL)` and sets `O_NONBLOCK`. The flag lives on the open file description, which stderr shares with the parent shell or terminal, so the normal detach puts it back.
+
+The log's notify callback sets `OP_WRITE` on the sink registration; `handle_write` calls `log_drain` and drops back to `OP_NOOP` on `LOG_DRAIN_EMPTY`. The sink records why its registration ends, and `handle_close` acts on it:
+
+| Path | Ring | Descriptor flags |
+|---|---|---|
+| `logsink_detach`, called after the loop stops | `log_detach(LOG_DETACH_FLUSH)` once the flags are restored, then unregister | Restored first, so the flush blocks |
+| `log_drain` → `LOG_DRAIN_ERROR` (`EPIPE`, `EBADF`) | `log_detach(LOG_DETACH_DISCARD)` | Untouched |
+| `selector_set_interest_key` fails, `POLLNVAL`, or `selector_destroy` with the sink registered | `log_detach(LOG_DETACH_DISCARD)` | Untouched: the number may already name another file, and keeping `O_NONBLOCK` stops later direct writes from blocking the loop |
+
+After any path, later lines go out in direct mode, where a failing `write` is ignored.
 
 ## Data and state
 
@@ -392,16 +413,17 @@ struct fdselector {
 - **Unregister.** Call `handle_close` once, clear the slot, bump `gen`, set `pfds[pidx].fd = -1` and `pgen[pidx] = UINT32_MAX`, and mark the array dirty. During dispatch nothing is moved; `selector_select` compacts dirty entries (swap with the last, fixing `pidx`) after the dispatch and timeout passes.
 - **One iteration.**
   1. Timeout = nearest `deadline_ms - now_ms`, clamped to `[0, INT_MAX]`, or `-1` when no deadline is set. The scan is O(n), the same order as `poll` itself.
-  2. `poll(pfds, pfds_len, timeout)`. `EINTR` returns `SELECTOR_SUCCESS`; other errors return `SELECTOR_IO`.
-  3. Refresh `now_ms`. Dispatch over `i < len_at_poll`, re-reading `pfds[i]` and `slots[fd]` after every callback, and skipping the entry when `pgen[i] != slots[fd].gen`. Order per entry: `POLLNVAL` → log and unregister; read (`POLLIN|POLLHUP|POLLERR` with `OP_READ`); then write (`POLLOUT|POLLERR|POLLHUP` with `OP_WRITE`, generation and interest re-checked). `POLLHUP|POLLERR` with only `OP_WRITE` goes to the write handler.
-  4. Fire deadlines: for each live entry with `0 < deadline_ms <= now_ms`, clear the deadline, then call `handle_timeout`.
+  2. `poll(pfds, pfds_len, timeout)`. On `EINTR`, poll once more with timeout 0 so a wake byte written by the interrupting signal handler is dispatched in this call; a second `EINTR` returns `SELECTOR_SUCCESS`; other errors return `SELECTOR_IO`.
+  3. Refresh `now_ms`. Dispatch over `i < len_at_poll`, re-reading `pfds[i]` and `slots[fd]` after every callback, and skipping the entry when `pgen[i] != slots[fd].gen`. Order per entry: `POLLNVAL` → log and unregister; `OP_NOOP` → nothing; read (`POLLIN` with `OP_READ`); then write (`POLLOUT` with `OP_WRITE`, generation and interest re-checked). `POLLERR|POLLHUP` runs one handler only: `handle_read` when the interest includes `OP_READ`, else `handle_write` when it includes `OP_WRITE` (criterion 35).
+  4. Fire deadlines: for each live entry with `0 < deadline_ms <= now_ms`, clear the deadline, then call `handle_timeout`. `selector_set_timeout` reads `CLOCK_MONOTONIC` itself instead of using `now_ms`, so a deadline that an I/O or wake handler re-arms in step 3 lands in the future and does not fire in step 4 (a resolver result that arrives as the RESOLVING deadline expires wins, ADR-0021). The `poll` timeout rounds up to whole milliseconds, so a deadline never fires early.
   5. Compact if dirty.
-- **Wake.** The internal read handler reads the pipe until `EAGAIN`, then calls `wake_fn(wake_ctx)` once.
+- **Wake.** The internal read handler reads the pipe until `EAGAIN` or 64 KiB, whichever comes first, so producers that keep writing cannot hold the loop; then it calls `wake_fn(wake_ctx)` once. Bytes left over make the pipe readable again on the next iteration.
 - **Destroy.** For each fd in ascending order whose slot is live, unregister. Handlers that unregister other descriptors from `handle_close` find them already free or free them themselves; each `handle_close` runs once. Then close the pipe and free the arrays.
+- **Destroy from a callback.** A depth counter covers each dispatch pass and each `handle_close` call. `selector_destroy` called while it is non-zero only sets `destroy_requested`: the current handler returns, no further handler of that iteration runs, `selector_register` and `selector_select` return `SELECTOR_IARGS`, and the outermost `selector_select` or `selector_unregister_fd` destroys the selector before returning, so the caller must not use it afterwards. A `selector_destroy` from a `handle_close` that destroy itself runs is a no-op.
 
 ### State machine
 
-`current == NULL` before the first event. `stm_handler_*` first runs `on_arrival(initial)` when `current` is NULL, then calls the current state's handler. If the handler is NULL or returns `>= states_count`, the next state is `error_state` and an error is logged. A different next state runs `on_departure(old)` then `on_arrival(new)`. `stm_handler_close` runs `on_departure(current)` if `current` is set, then sets `closed`. Every handler returns `stm_state` without side effects once `closed` is true.
+`current == NULL` before the first event. `stm_handler_*` first runs `on_arrival(initial)` when `current` is NULL, then calls the current state's handler. If the handler is NULL or returns `>= states_count`, the next state is `error_state` and an error is logged. The error names the state and the event (`read`, `write`, `block`, `timeout`). A different next state sets `departing`, runs `on_departure(old)`, clears `departing`, then, unless the departure closed the machine, runs `on_arrival(new)` and returns without touching the machine again, so that arrival may release the owner. The same next state runs no hook. `stm_handler_close` sets `closed`, then runs `on_departure(current)` if `current` is set and no departure is in progress, so the hook runs once even when it closes the machine itself. Every event handler returns `stm_state` without side effects once `closed` or `departing` is true.
 
 ### Resolver jobs
 
@@ -410,7 +432,7 @@ enum job_state { JOB_FREE, JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_READY };
 
 struct job {
     enum job_state   state;
-    uint32_t         gen;                 /* bumped when the slot returns to FREE */
+    uint32_t         gen;                 /* starts at 1, bumped when the slot returns to FREE, skips 0 */
     bool             cancelled;
     selector_id      owner;
     char             host[256];
@@ -433,13 +455,13 @@ struct job {
 | `READY` | `resolver_take` inside `handle_block` | `FREE`, caller owns `addrs` | loop |
 | `READY` | `handle_block` returned without take, or `SELECTOR_STALE` | `FREE`, `freeaddrinfo` (+ warn on stale) | loop |
 
-One mutex guards the work ring, the completion ring, `state` and `cancelled`; one condition variable wakes workers. A worker writes `result` only while `RUNNING`; the loop reads it only after taking the job off the completion ring under the mutex, so the mutex orders every access (TSan, criterion 58). Drain copies the completion ring into a preallocated loop-only array under the lock and processes it unlocked, so `handle_block` never runs with the lock held. Both rings hold slot indices and have the capacity of the slot array, so a completion can never overflow. A job id is `{slot, gen}`; a mismatched `gen` or a state other than the expected one returns `RESOLVER_STALE`.
+One mutex guards the work ring, the completion ring, `state` and `cancelled`; one condition variable wakes workers. A worker writes `result` only while `RUNNING`; the loop reads it only after taking the job off the completion ring under the mutex, so the mutex orders every access (TSan, criterion 58). Drain copies the completion ring into a preallocated loop-only array under the lock and processes it unlocked, so `handle_block` never runs with the lock held. Both rings hold slot indices and have the capacity of the slot array, so a completion can never overflow. A job id is `{slot, gen}`; a mismatched `gen` or a state other than the expected one returns `RESOLVER_STALE`. Generations start at 1 and skip 0 on wrap, so a zeroed id (a session that never submitted) never matches a live job.
 
 Workers are created with every signal blocked (`pthread_sigmask` around `pthread_create`, then restored), so `SIGINT`/`SIGTERM` reach the loop thread.
 
 ### Log ring
 
-A byte ring of `LOG_RING_SIZE` with head and tail. `log_emit` in ring mode appends a whole line or nothing; on failure it increments `dropped`. Before the next line that fits, it appends `... warn: <n> log lines dropped`. The first append into an empty ring calls `notify(ctx)`. `log_drain` writes the contiguous part from the tail, at most `PIPE_BUF` bytes, so a write to a pipe that `poll` reported writable does not block.
+A byte ring of `LOG_RING_SIZE` with head and tail. `log_emit` in ring mode appends a whole line or nothing; on failure it increments `dropped`. While `dropped` is non-zero, a line goes in only together with a `... warn: <n> log lines dropped` line placed before it; when the line fits but the pair does not, that line is dropped and counted too. The notice is formatted only after the line alone is known to fit. The first append into an empty ring calls `notify(ctx)`. `log_drain` writes the contiguous part from the tail, at most `PIPE_BUF` bytes, so a write to a pipe that `poll` reported writable does not block.
 
 ### Ownership
 
@@ -456,20 +478,25 @@ A byte ring of `LOG_RING_SIZE` with head and tail. `log_emit` in ring mode appen
 | `selector_register`: growth `realloc` fails | `SELECTOR_ENOMEM` | Old tables untouched; caller closes its fd |
 | `selector_register`: fd < 0 / registered / handler missing for interest | `SELECTOR_IARGS` / `SELECTOR_FDINUSE` / `SELECTOR_IARGS` | Nothing changed |
 | Calls on an unregistered or out-of-range fd | `SELECTOR_NOTREG` | Nothing touched |
-| `poll` → `EINTR` | `SELECTOR_SUCCESS`, no dispatch | — |
+| `poll` → `EINTR` | Poll again with timeout 0 and dispatch; `SELECTOR_SUCCESS`, no dispatch, if that is interrupted too | — |
 | `poll` → other error (`ENOMEM`, `EINVAL`) | `SELECTOR_IO` | Caller (main) logs and shuts down |
 | `POLLNVAL` on one registration | Logged at error | Unregistered; other registrations unaffected |
 | Self-pipe write → `EAGAIN` | Ignored | A wake is already pending |
 | Self-pipe read → `EAGAIN` | End of drain | — |
+| Self-pipe read → other error | Logged at warn, end of drain | The wake handler still runs |
 | `selector_notify_block` for an old generation | `SELECTOR_STALE` | Caller frees its own result |
+| `selector_set_wake_handler` while a handler is set | `SELECTOR_IARGS` | Existing handler kept; `NULL` clears it first |
 | stm handler missing or out-of-range next state | Logged at error, `error_state` | `on_departure`/`on_arrival` run as for any transition |
-| `resolver_new`: allocation or `pthread_create` fails | NULL | Signal to and join the workers already started, free slots |
+| `resolver_new`: allocation, `pthread_create` or signal-mask restore fails | NULL (a failed restore is logged) | Signal to and join the workers already started, free slots |
 | `resolver_submit`: rings full | `RESOLVER_FULL` | None; the session replies `0x01` (NFR-012) |
+| `resolver_submit`: `clock_gettime` fails | `RESOLVER_FULL` | None; the session replies `0x01` as for any lack of capacity |
+| Drain: `selector_notify_block` → `SELECTOR_IARGS` (owner has no `handle_block`) | Warning logged | `freeaddrinfo`; the slot returns to `FREE` |
 | `getaddrinfo` fails | `DONE` with `gai_error` (and `sys_errno` for `EAI_SYSTEM`), `addrs = NULL` | Session maps it to `0x04` (FR-007, 0003) |
 | Client gone during resolution | `resolver_cancel` | Per the job table; exactly one `freeaddrinfo` |
 | `resolver_destroy` with jobs in flight | Workers joined | `freeaddrinfo` for every `DONE`/`READY` job; no `handle_block` |
 | `log_drain` → `EAGAIN`/`EINTR` | `LOG_DRAIN_MORE` | Bytes kept |
 | `log_drain` → `EPIPE`/`EBADF`/other | `LOG_DRAIN_ERROR` | `logsink` detaches; ring discarded |
+| Flush on normal detach fails | Rest of the ring and the drop count discarded | Descriptor flags still restored |
 | Ring full | Line dropped, counted | Count reported in the next line |
 | Direct-mode `write` short or failed | Rest of the line dropped | — |
 | `cli_*` invalid input | `cli_status` | Output untouched |
@@ -495,13 +522,14 @@ Unit tests with `check`, one binary per test file, all run by `make test` and un
 
 - **buffer_test**: port the course boundary tests; table of compaction cases (empty, full, read at limit, one byte left, read == write mid-buffer); `*_adv` past the end returns false in a test built without asserts; `buffer_read` on empty; `buffer_write` on full; `buffer_init(NULL)`, `buffer_init(n = 0)`.
 - **parser_test**: feed all 256 byte values to a parser using `parser_no_classes()` (ASan catches index 255); no-match after a match returns `PARSER_EVENT_NO_MATCH`; `parser_definition_valid` rejects each malformed shape; a small reference definition fed whole, byte by byte and in 100 seeded random splits gives identical event sequences.
-- **netutil_test**: IPv4, IPv6, IPv4-mapped, NULL, `AF_UNIX`; every buffer size from 0 to full length + 1 under ASan, checking termination and return value; `netutil_parse_ip` accepts `1.2.3.4`, `::1`, `::ffff:1.2.3.4` and rejects `1.2.3`, `256.0.0.1`, `fe80::1%en0`, `""`, `example.org`; SIGPIPE test: socketpair, close the peer, `send` with `NETUTIL_SEND_FLAGS` after `netutil_set_nosigpipe` returns `EPIPE` with `SIGPIPE` left at its default action.
+- **netutil_test**: IPv4, IPv6, IPv4-mapped, NULL, `AF_UNIX`; every buffer size from 0 to full length + 1 under ASan, checking termination and return value; `netutil_parse_ip` accepts `1.2.3.4`, `::1`, `::ffff:1.2.3.4` and rejects `1.2.3`, `256.0.0.1`, `fe80::1%en0`, `""`, `example.org`; SIGPIPE test: configure the sending socket with `netutil_set_nosigpipe` before closing its socketpair peer, then verify that `send` with `NETUTIL_SEND_FLAGS` returns `EPIPE` with `SIGPIPE` left at its default action. On macOS repeat with send flags set to zero to exercise `SO_NOSIGPIPE` directly.
 - **cli_test**: ports `0`, `1`, `65535`, `65536`, `-1`, `+1`, ` 1`, `1 `, `1x`, `""`, a 30-digit overflow, a valid port with `errno = ERANGE` preset; credentials with `:` in the password, empty user, empty password, 255 and 256 bytes, space, tab, `0x7F`, `0x80`; `argv` buffer unchanged after parsing.
-- **log_test** (log writes to a pipe): format and level filtering; `log_level_parse` with valid names, `INFO`, `""`, `warning`; a message with `\n`, `\x1b` and `\x7f` sanitised; a 2000-byte message truncated to 512 with `...`; ring mode: no `write` happens during `log_emit` (pipe stays empty), notify fires once on empty → non-empty, overflow drops whole lines and reports the count, `log_drain` with a full non-blocking pipe returns `LOG_DRAIN_MORE` and loses nothing, `log_drain` on a pipe whose reader closed returns `LOG_DRAIN_ERROR` (SIGPIPE ignored in the test).
-- **selector_test** (socketpairs, pipes): `selector_new(0)` then register fd 2 (audit #1); `selector_set_interest(s, 900, …)` → `SELECTOR_NOTREG`; double register → `SELECTOR_FDINUSE`; `OP_READ` without `handle_read` → `SELECTOR_IARGS`; growth past 1024 descriptors after raising the soft `RLIMIT_NOFILE` to 2048 (skipped with a message when the hard limit is lower); a read handler that accepts/creates an fd above capacity (forcing `realloc`) and the old entry's write handler is not called on freed memory; a handler that closes fd *k*, then `dup`s to reuse *k* and registers it, and the new registration gets no event from that `poll`; `POLLHUP` with `OP_NOOP` does not spin (iteration count bounded over 50 ms); `POLLHUP` with `OP_READ` reaches `handle_read`; `POLLNVAL` (close without unregister) unregisters it and a second registration still works; `handle_close` count is exactly one through unregister, destroy, and destroy where one `handle_close` unregisters another fd; `selector_fd_set_nio` keeps `O_APPEND`; `selector_notify_block` with a stale id returns `SELECTOR_STALE`; `selector_wake` from a second thread and from a `SIGUSR1` handler returns a blocked `selector_select`; partial writes: a socketpair with `SO_SNDBUF` at the minimum, a writer that writes until `EAGAIN` under `OP_WRITE`, a reader on the other side, and 1 MiB arrives intact; fairness: two ready registrations each get one callback per iteration.
+- **log_test** (log writes to a pipe): format and level filtering; `log_level_parse` with valid names, `INFO`, `""`, `warning`; a message with `\n`, `\x1b` and `\x7f` sanitised; a 2000-byte message truncated to 512 with `...`; ring mode: no `write` happens during `log_emit` (pipe stays empty), notify fires once on empty → non-empty, overflow drops whole lines and reports the count, `log_drain` with a full non-blocking pipe returns `LOG_DRAIN_MORE` and loses nothing, `log_drain` on a pipe whose reader closed returns `LOG_DRAIN_ERROR` until the ring is discarded (SIGPIPE ignored in the test), odd-length lines wrapping the ring after a partial drain arrive whole and in order, a line that fits only without its drop report is dropped and counted.
+- **selector_test** (socketpairs, pipes): `selector_new(0)` then register fd 2 (audit #1); `selector_set_interest(s, 900, …)` → `SELECTOR_NOTREG`; double register → `SELECTOR_FDINUSE`; `OP_READ` without `handle_read` → `SELECTOR_IARGS`; growth past 1024 descriptors after raising the soft `RLIMIT_NOFILE` to 2048 (skipped with a message when the hard limit is lower); a read handler that accepts/creates an fd above capacity (forcing `realloc`) and the old entry's write handler is not called on freed memory; a handler that closes fd *k*, then `dup`s to reuse *k* and registers it, and the new registration gets no event from that `poll`; `POLLHUP` with `OP_NOOP` does not spin (iteration count bounded over 50 ms); `POLLHUP` with `OP_READ` reaches `handle_read`; `POLLNVAL` (close without unregister) unregisters it and a second registration still works; `handle_close` count is exactly one through unregister, destroy, and destroy where one `handle_close` unregisters another fd; `selector_fd_set_nio` keeps `O_APPEND`; partial writes: a socketpair with `SO_SNDBUF` at the minimum, a writer that writes until `EAGAIN` under `OP_WRITE`, a reader on the other side, and 1 MiB arrives intact; fairness: two ready registrations each get one callback per iteration. `selector_new(SIZE_MAX)` returns NULL without allocating (capacity overflow). `SELECTOR_ENOMEM` from a failed growth with existing registrations intact (criterion 30) is covered by review and deferred: a test needs an allocator injection seam this spec does not define.
+- **selector_wake_test**: `selector_wake` from a second thread and from a `SIGUSR1` handler makes one blocked `selector_select` run the wake handler once; 100 000 wakes on a full pipe keep `errno` and coalesce into one handler call; a second wake handler → `SELECTOR_IARGS` until cleared with `NULL`; `selector_notify_block` with a stale id returns `SELECTOR_STALE` and reaches only the live owner.
 - **selector_timeout_test**: deadlines of 20 and 40 ms fire in order and once; 0 clears; a deadline re-armed from `handle_read` in the same iteration does not fire; an `OP_NOOP` registration's deadline fires; `selector_set_timeout` without `handle_timeout` → `SELECTOR_IARGS`; `poll` sleeps (no busy loop) when no deadline is set and nothing is ready (wake from another thread after 50 ms; iteration count is 1).
 - **stm_test**: port the course test with `states_count = 3` and `initial` = the last state; `stm_init` rejections; `on_arrival` of the initial state runs on the first event; out-of-range return and missing handler go to `error_state` with an error logged; `stm_handler_timeout`; close twice runs `on_departure` once; close before any event runs no hook; `link_a.c` + `link_b.c` both include `stm.h` and every other header and link.
 - **resolver_test** (also built with `make tsan`): `localhost` and a numeric host resolve; nonexistent `.invalid` name gives a non-zero `gai_error`; FIFO completion with one worker; queue full → `RESOLVER_FULL` (one worker blocked by a test hook, queue capacity 2); cancel in each state (`QUEUED`, `RUNNING`, `DONE` before drain) delivers nothing and frees once (valgrind and ASan leak checks); unregistering the owner without cancelling gives `SELECTOR_STALE`, a warning, and no leak; `handle_block` that does not call `resolver_take` leaks nothing; `resolver_take` twice → `RESOLVER_STALE`; `resolver_destroy` with queued and running jobs joins and frees; a `SIGUSR1` sent to the process lands on the loop thread. Blocking, ordering and failure cases use a `resolver_config.lookup` stub that waits on a test-owned condition variable and returns either an `EAI_*` code or the result of a real `getaddrinfo("127.0.0.1", …)` call, so `freeaddrinfo` stays valid on every path.
-- **logsink_test**: attached to a selector with a pipe as fd, lines emitted from a handler arrive after the next iterations; a full pipe keeps the loop responsive; closing the reader detaches the sink.
+- **logsink_test**: attached to a selector with a pipe as fd, lines emitted from a handler arrive after the next iterations; a full pipe keeps the loop responsive; closing the reader detaches the sink; a normal detach onto a full pipe, interrupted by a signal, restores blocking mode and delivers every line plus the drop count; a normal detach after the reader closed discards and restores the flags; `POLLNVAL` discards and leaves ring mode.
 
 Conformance, e2e and stress cover these modules indirectly through 0003, 0005 and 0006.

@@ -16,11 +16,11 @@ endif
 B        := build/$(PROFILE)
 UNAME_S  := $(shell uname -s)
 
-CFLAGS_release := -O2
+CFLAGS_release := -O2 -DNDEBUG
 CFLAGS_debug   := -O0 -g3
 CFLAGS_asan    := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 CFLAGS_tsan    := -O1 -g -fsanitize=thread
-CFLAGS_profile := -O2 -g -fno-omit-frame-pointer
+CFLAGS_profile := -O2 -g -fno-omit-frame-pointer -DNDEBUG
 LDFLAGS_asan   := -fsanitize=address,undefined
 LDFLAGS_tsan   := -fsanitize=thread
 
@@ -31,6 +31,8 @@ DEPFLAGS     := -MMD -MP
 ```
 
 User `CFLAGS`, `CPPFLAGS` and `LDFLAGS` append to the project flags instead of replacing them, so `-Werror` and the standard cannot be dropped by accident.
+
+Release and profile define `NDEBUG`, so profiling measures the shipped binary: asserts guard only preconditions no input can reach (0002 design, error handling), the release-profile buffer test proves the `size_t` bounds checks hold without asserts (0002 criterion 6), and `parser_definition_valid` stays a debug-only assertion (ADR-0016).
 
 **Sources.** Each program's sources are its directories (ADR-0017), found with `wildcard`, so adding a module means adding the file and no Makefile edit, and parallel tickets do not conflict on a list:
 

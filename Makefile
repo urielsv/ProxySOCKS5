@@ -11,11 +11,11 @@ endif
 B       := build/$(PROFILE)
 UNAME_S := $(shell uname -s)
 
-CFLAGS_release := -O2
+CFLAGS_release := -O2 -DNDEBUG
 CFLAGS_debug   := -O0 -g3
 CFLAGS_asan    := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 CFLAGS_tsan    := -O1 -g -fsanitize=thread
-CFLAGS_profile := -O2 -g -fno-omit-frame-pointer
+CFLAGS_profile := -O2 -g -fno-omit-frame-pointer -DNDEBUG
 LDFLAGS_asan   := -fsanitize=address,undefined
 LDFLAGS_tsan   := -fsanitize=thread
 
@@ -28,8 +28,8 @@ endif
 # Recursive on purpose: CHECK_CFLAGS is appended only for test objects and
 # must not run pkg-config while `make all` is reading this file.
 ALL_CPPFLAGS = -D_POSIX_C_SOURCE=200809L -Isrc $(CPPFLAGS)
-ALL_CFLAGS   = -std=c11 -pedantic -Wall -Wextra -Werror $(CFLAGS_$(PROFILE)) $(CFLAGS)
-ALL_LDFLAGS  = $(LDFLAGS_$(PROFILE)) $(LDFLAGS)
+ALL_CFLAGS   = -std=c11 -pedantic -Wall -Wextra -Werror $(CFLAGS_$(PROFILE)) -pthread $(CFLAGS)
+ALL_LDFLAGS  = $(LDFLAGS_$(PROFILE)) -pthread $(LDFLAGS)
 DEPFLAGS     := -MMD -MP
 
 ifeq ($(PROFILE),asan)
@@ -46,6 +46,20 @@ CHECK_LIBS   = $(shell pkg-config --libs check)
 CORE_SRCS   := $(wildcard src/common/*.c src/core/*.c)
 SERVER_SRCS := $(wildcard src/server/*/*.c)
 CLIENT_SRCS := $(filter-out src/client/main.c,$(wildcard src/client/*.c))
+DERIVED_SRCS := src/common/buffer.c src/common/buffer.h src/common/util.h \
+                src/common/parser.c src/common/parser.h \
+                src/common/netutil.c src/common/netutil.h \
+                src/common/cli.c src/common/cli.h \
+                src/core/selector.c src/core/selector.h \
+                src/core/stm.c src/core/stm.h \
+                src/core/resolver.c src/core/resolver.h \
+                tests/common/buffer_test.c tests/common/parser_test.c \
+                tests/common/netutil_test.c tests/core/selector_test.c \
+                tests/core/stm_test.c
+
+LINK_OBJS := $(B)/tests/core/link_a.o $(B)/tests/core/link_b.o
+LINK_BIN  := $(B)/tests/core/link_test
+
 TEST_SRCS   := $(shell find tests -name '*_test.c' | sort)
 
 CORE_OBJS   := $(patsubst %.c,$(B)/%.o,$(CORE_SRCS))
@@ -63,7 +77,7 @@ TEST_BINS := $(patsubst tests/%.c,$(B)/tests/%,$(TEST_SRCS))
 
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
-.PHONY: all hooks test clean check-dep release debug asan tsan profile FORCE
+.PHONY: all hooks test clean check-dep release debug asan tsan profile lint FORCE
 
 all: hooks bin/socks5d bin/socks5ctl
 
@@ -92,7 +106,7 @@ $(B)/bin/socks5ctl: $(B)/src/client/main.o $(CLIENT_A) $(CORE_A) | $(B)/bin
 
 # One target per object directory, so `make -j` creates each directory once
 # instead of racing inside the compile recipes (criterion 12).
-OBJ_DIRS := $(sort $(patsubst %/,%,$(dir $(PROG_OBJS) $(TEST_OBJS))))
+OBJ_DIRS := $(sort $(patsubst %/,%,$(dir $(PROG_OBJS) $(TEST_OBJS) $(LINK_OBJS))))
 
 $(OBJ_DIRS):
 	mkdir -p $@
@@ -117,7 +131,7 @@ endif
 
 $(B)/%.o: %.c | $(OBJ_DIRS)
 	$(CC) $(DEPFLAGS) $(ALL_CPPFLAGS) $(ALL_CFLAGS) \
-		$(if $(filter $(B)/tests/%,$@),$(CHECK_CFLAGS)) -c $< -o $@
+		$(if $(filter $(TEST_OBJS),$@),$(CHECK_CFLAGS)) -c $< -o $@
 
 $(TEST_OBJS): | check-dep
 
@@ -134,10 +148,16 @@ check-dep:
 		exit 1; \
 	}
 
-test: $(TEST_BINS)
-	sh tools/test/run-unit.sh $(TEST_BINS)
+$(LINK_BIN): $(LINK_OBJS) $(CORE_A)
+	$(CC) $(ALL_LDFLAGS) -o $@ $^
+
+lint:
+	sh tools/lint/check-attribution.sh $(DERIVED_SRCS)
+
+test: $(TEST_BINS) $(LINK_BIN)
+	sh tools/test/run-unit.sh $(TEST_BINS) $(LINK_BIN)
 
 clean:
 	rm -rf build bin
 
--include $(PROG_OBJS:.o=.d) $(TEST_OBJS:.o=.d)
+-include $(PROG_OBJS:.o=.d) $(TEST_OBJS:.o=.d) $(LINK_OBJS:.o=.d)
