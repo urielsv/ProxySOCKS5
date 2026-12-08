@@ -249,7 +249,7 @@ typedef struct fd_handler {
 
 const char     *selector_error(selector_status st);
 fd_selector     selector_new(size_t initial_capacity);       /* NULL on failure, nothing leaked */
-void            selector_destroy(fd_selector s);              /* NULL-safe; not from inside a callback */
+void            selector_destroy(fd_selector s);              /* NULL-safe; deferred inside a callback */
 selector_status selector_register(fd_selector s, int fd, const fd_handler *h,
                                   fd_interest interest, void *data, selector_id *id_out);
 selector_status selector_unregister_fd(fd_selector s, int fd);
@@ -396,6 +396,7 @@ struct fdselector {
   5. Compact if dirty.
 - **Wake.** The internal read handler reads the pipe until `EAGAIN`, then calls `wake_fn(wake_ctx)` once.
 - **Destroy.** For each fd in ascending order whose slot is live, unregister. Handlers that unregister other descriptors from `handle_close` find them already free or free them themselves; each `handle_close` runs once. Then close the pipe and free the arrays.
+- **Destroy from a callback.** A depth counter covers each dispatch pass and each `handle_close` call. `selector_destroy` called while it is non-zero only sets `destroy_requested`: the current handler returns, no further handler of that iteration runs, `selector_register` and `selector_select` return `SELECTOR_IARGS`, and the outermost `selector_select` or `selector_unregister_fd` destroys the selector before returning, so the caller must not use it afterwards. A `selector_destroy` from a `handle_close` that destroy itself runs is a no-op.
 
 ### State machine
 

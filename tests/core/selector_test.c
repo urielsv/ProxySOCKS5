@@ -337,6 +337,56 @@ START_TEST(selector_keeps_more_than_1024_registrations) {
 }
 END_TEST
 
+static void destroy_on_read(struct selector_key *key) {
+    struct observations *obs = key->data;
+    obs->reads++;
+    selector_destroy(key->s);
+}
+
+static void destroy_on_close(struct selector_key *key) {
+    struct observations *obs = key->data;
+    obs->closes++;
+    selector_destroy(key->s);
+}
+
+/* NFR-017, criterion 38: destroy from a callback is deferred until the selector call unwinds. */
+START_TEST(destroy_from_a_callback_is_deferred_until_the_call_returns) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    int first[2], second[2];
+    struct observations a = {0}, b = {0};
+    const fd_handler destroyer = {.handle_read = destroy_on_read, .handle_close = record_close};
+    ck_assert_int_eq(pipe(first), 0);
+    ck_assert_int_eq(pipe(second), 0);
+    ck_assert_int_eq(selector_register(s, first[0], &destroyer, OP_READ, &a, NULL),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_register(s, second[0], &handler, OP_READ, &b, NULL),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(write(first[1], "x", 1), 1);
+    ck_assert_int_eq(write(second[1], "x", 1), 1);
+    ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+    ck_assert_uint_eq(a.reads, 1);
+    ck_assert_uint_eq(b.reads, 0);
+    ck_assert_uint_eq(a.closes, 1);
+    ck_assert_uint_eq(b.closes, 1);
+
+    s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    struct observations c = {0}, d = {0};
+    const fd_handler closer = {.handle_read = record_read, .handle_close = destroy_on_close};
+    ck_assert_int_eq(selector_register(s, first[0], &closer, OP_READ, &c, NULL), SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_register(s, second[0], &handler, OP_READ, &d, NULL),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_unregister_fd(s, first[0]), SELECTOR_SUCCESS);
+    ck_assert_uint_eq(c.closes, 1);
+    ck_assert_uint_eq(d.closes, 1);
+    for (size_t i = 0; i < 2; i++) {
+        ck_assert_int_eq(close(first[i]), 0);
+        ck_assert_int_eq(close(second[i]), 0);
+    }
+}
+END_TEST
+
 Suite *test_suite(void) {
     Suite *suite = suite_create("selector");
     TCase *tc = tcase_create("dispatch");
@@ -347,6 +397,7 @@ Suite *test_suite(void) {
     tcase_add_test(tc, nonblocking_socketpair_transfers_a_megabyte_across_iterations);
     tcase_add_test(tc, disabling_an_invalid_descriptor_does_not_hide_pollnval);
     tcase_add_test(tc, selector_keeps_more_than_1024_registrations);
+    tcase_add_test(tc, destroy_from_a_callback_is_deferred_until_the_call_returns);
     suite_add_tcase(suite, tc);
     return suite;
 }

@@ -45,7 +45,8 @@ typedef struct fd_handler {
 
 const char *selector_error(selector_status st);
 fd_selector selector_new(size_t initial_capacity);
-/* Call outside callbacks. Caller descriptors belong to their handlers. */
+/* From a callback, destruction is deferred until the outermost selector call returns; do not use s
+ * after that. Caller descriptors belong to their handlers. */
 void selector_destroy(fd_selector s);
 selector_status selector_register(fd_selector s, int fd, const fd_handler *h, fd_interest interest,
                                   void *data, selector_id *id_out);

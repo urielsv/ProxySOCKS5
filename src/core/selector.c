@@ -28,7 +28,8 @@ struct fdselector {
     struct pollfd *pfds;
     selector_id *ids;
     size_t length, capacity, count;
-    bool dispatching, destroying, dirty;
+    unsigned depth; /* dispatch passes and handle_close calls in progress */
+    bool dispatching, destroying, destroy_requested, dirty;
 };
 
 static size_t next_capacity(size_t current, size_t needed, size_t limit) {
@@ -147,10 +148,7 @@ fd_selector selector_new(size_t initial_capacity) {
     return s;
 }
 
-void selector_destroy(fd_selector s) {
-    if (s == NULL || s->destroying) {
-        return;
-    }
+static void release(fd_selector s) {
     s->destroying = true;
     for (size_t fd = 0; fd < s->slots_cap; fd++) {
         if (s->slots[fd].handler != NULL) {
@@ -163,9 +161,29 @@ void selector_destroy(fd_selector s) {
     free(s);
 }
 
+/* Ends a callback scope; true when it ran a deferred destroy and s is gone. */
+static bool leave(fd_selector s) {
+    if (--s->depth == 0 && s->destroy_requested && !s->destroying) {
+        release(s);
+        return true;
+    }
+    return false;
+}
+
+void selector_destroy(fd_selector s) {
+    if (s == NULL || s->destroying) {
+        return;
+    }
+    if (s->depth > 0) {
+        s->destroy_requested = true;
+        return;
+    }
+    release(s);
+}
+
 selector_status selector_register(fd_selector s, int fd, const fd_handler *h, fd_interest interest,
                                   void *data, selector_id *id_out) {
-    if (s == NULL || s->destroying || fd < 0 || h == NULL) {
+    if (s == NULL || s->destroying || s->destroy_requested || fd < 0 || h == NULL) {
         return SELECTOR_IARGS;
     }
     if (find_slot(s, fd) != NULL) {
@@ -221,8 +239,12 @@ selector_status selector_unregister_fd(fd_selector s, int fd) {
     *slot = (struct slot){.gen = slot->gen + 1};
     s->count--;
     s->dirty = true;
+    s->depth++;
     if (close_handler != NULL) {
         close_handler(&key);
+    }
+    if (leave(s)) {
+        return SELECTOR_SUCCESS;
     }
     if (!s->dispatching && !s->destroying && s->dirty) {
         compact(s);
@@ -274,7 +296,7 @@ static void dispatch(fd_selector s, selector_id id, short events) {
     struct selector_key key = {.s = s, .fd = id.fd, .data = slot->data, .id = id};
     if ((slot->interest & OP_READ) && ((events & POLLIN) || error_or_hangup)) {
         slot->handler->handle_read(&key);
-        if (error_or_hangup) {
+        if (error_or_hangup || s->destroy_requested) {
             return;
         }
     }
@@ -286,7 +308,7 @@ static void dispatch(fd_selector s, selector_id id, short events) {
 }
 
 selector_status selector_select(fd_selector s) {
-    if (s == NULL || s->dispatching || s->destroying) {
+    if (s == NULL || s->dispatching || s->destroying || s->destroy_requested) {
         return SELECTOR_IARGS;
     }
     const size_t length = s->length;
@@ -294,10 +316,14 @@ selector_status selector_select(fd_selector s) {
         return errno == EINTR ? SELECTOR_SUCCESS : SELECTOR_IO;
     }
     s->dispatching = true;
-    for (size_t i = 0; i < length; i++) {
+    s->depth++;
+    for (size_t i = 0; i < length && !s->destroy_requested; i++) {
         dispatch(s, s->ids[i], s->pfds[i].revents);
     }
     s->dispatching = false;
+    if (leave(s)) {
+        return SELECTOR_SUCCESS;
+    }
     if (s->dirty) {
         compact(s);
     }
