@@ -127,6 +127,32 @@ START_TEST(error_transitions_log_the_state_and_event) {
 }
 END_TEST
 
+static unsigned stay(struct selector_key *key) {
+    record(key, 50);
+    return 0;
+}
+
+/* NFR-017, criterion 46: returning the current state is not a transition. */
+START_TEST(returning_the_current_state_runs_no_hooks) {
+    const struct state_definition definitions[] = {
+        {.state = 0, .on_arrival = arrival, .on_departure = departure, .on_write_ready = stay},
+    };
+    struct trace trace = {0};
+    struct selector_key key = {.data = &trace};
+    struct state_machine stm = {.states_count = 1, .states = definitions};
+
+    ck_assert(stm_init(&stm));
+    ck_assert_uint_eq(stm_handler_write(&stm, &key), 0);
+    ck_assert_uint_eq(stm_handler_write(&stm, &key), 0);
+
+    const unsigned expected[] = {10, 50, 50};
+    ck_assert_uint_eq(trace.length, sizeof expected / sizeof expected[0]);
+    for (size_t i = 0; i < trace.length; i++) {
+        ck_assert_uint_eq(trace.values[i], expected[i]);
+    }
+}
+END_TEST
+
 START_TEST(invalid_state_definitions_are_rejected) {
     const struct state_definition unordered[] = {{.state = 0}, {.state = 2}};
     struct state_machine stm = {
@@ -211,6 +237,7 @@ Suite *test_suite(void) {
     tcase_add_test(tc, initial_arrival_transition_timeout_and_close_follow_event_order);
     tcase_add_test(tc, missing_handlers_enter_the_error_state_and_close_before_arrival_has_no_hook);
     tcase_add_test(tc, error_transitions_log_the_state_and_event);
+    tcase_add_test(tc, returning_the_current_state_runs_no_hooks);
     tcase_add_test(tc, invalid_state_definitions_are_rejected);
     tcase_add_test(tc, closing_during_departure_does_not_repeat_the_hook);
     tcase_add_test(tc, terminal_arrival_can_dispose_the_owner);
