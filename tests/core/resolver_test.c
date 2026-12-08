@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -59,6 +60,7 @@ static pthread_mutex_t gate_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_changed = PTHREAD_COND_INITIALIZER;
 static unsigned gates_entered, gates_opened;
 
+/* Lookups are stubbed (or use numeric hosts and localhost) so the tests stay hermetic: no DNS. */
 static int controlled_lookup(const char *host, const char *port, const struct addrinfo *hints,
                              struct addrinfo **result) {
     sigset_t mask;
@@ -188,6 +190,116 @@ START_TEST(zeroed_job_id_never_cancels_the_live_job_in_slot_zero) {
     poll_until_received(s, &received);
     ck_assert_int_eq(received.result.gai_error, 0);
     ck_assert_ptr_nonnull(received.result.addrs);
+    freeaddrinfo(received.result.addrs);
+    resolver_destroy(received.resolver);
+    selector_destroy(s);
+}
+END_TEST
+
+/* NFR-013, criterion 51: 255 bytes is the longest host a SOCKS5 domain name can carry. */
+START_TEST(host_length_is_bounded_at_255_bytes) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    const struct resolver_config config = {
+        .workers = 1, .queue_capacity = 1, .lookup = controlled_lookup};
+    gates_entered = gates_opened = 0;
+    struct received received = {.resolver = resolver_new(s, &config)};
+    ck_assert_ptr_nonnull(received.resolver);
+
+    selector_id owner;
+    const fd_handler handler = {.handle_block = take_result};
+    ck_assert_int_eq(selector_register(s, 0, &handler, OP_NOOP, &received, &owner),
+                     SELECTOR_SUCCESS);
+    char host[257];
+    memset(host, 'a', sizeof host - 1);
+    host[256] = '\0';
+    resolver_job_id rejected;
+    ck_assert_int_eq(resolver_submit(received.resolver, host, 80, owner, &rejected),
+                     RESOLVER_IARGS);
+    host[255] = '\0';
+    ck_assert_int_eq(resolver_submit(received.resolver, host, 80, owner, &received.id),
+                     RESOLVER_OK);
+    poll_until_received(s, &received);
+    ck_assert_int_eq(received.result.gai_error, 0);
+    freeaddrinfo(received.result.addrs);
+    resolver_destroy(received.resolver);
+    selector_destroy(s);
+}
+END_TEST
+
+enum { BURST_JOBS = 64 };
+
+struct burst {
+    struct resolver *resolver;
+    resolver_job_id ids[BURST_JOBS];
+    bool taken[BURST_JOBS];
+    size_t completed;
+};
+
+static void take_any_ready(struct selector_key *key) {
+    struct burst *burst = key->data;
+    size_t ready = 0;
+    for (size_t i = 0; i < BURST_JOBS; i++) {
+        struct resolver_result result;
+        if (!burst->taken[i] &&
+            resolver_take(burst->resolver, burst->ids[i], &result) == RESOLVER_OK) {
+            ck_assert_int_eq(result.gai_error, 0);
+            ck_assert_ptr_nonnull(result.addrs);
+            freeaddrinfo(result.addrs);
+            burst->taken[i] = true;
+            ready++;
+        }
+    }
+    ck_assert_uint_eq(ready, 1);
+    burst->completed++;
+}
+
+/* NFR-001, NFR-012, NFR-016, criteria 52-54, 58: several workers complete jobs concurrently. */
+START_TEST(several_workers_deliver_every_job_exactly_once) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    const struct resolver_config config = {
+        .workers = 4, .queue_capacity = BURST_JOBS, .lookup = controlled_lookup};
+    struct burst burst = {.resolver = resolver_new(s, &config)};
+    ck_assert_ptr_nonnull(burst.resolver);
+
+    selector_id owner;
+    const fd_handler handler = {.handle_block = take_any_ready};
+    ck_assert_int_eq(selector_register(s, 0, &handler, OP_NOOP, &burst, &owner), SELECTOR_SUCCESS);
+    for (size_t i = 0; i < BURST_JOBS; i++) {
+        ck_assert_int_eq(resolver_submit(burst.resolver, "127.0.0.1", (uint16_t)(1000 + i), owner,
+                                         &burst.ids[i]),
+                         RESOLVER_OK);
+    }
+    while (burst.completed < BURST_JOBS) {
+        ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+    }
+    resolver_destroy(burst.resolver);
+    selector_destroy(s);
+}
+END_TEST
+
+/* NFR-012, criterion 50: NULL config takes the defaults; empty pools and no selector are refused.
+ */
+START_TEST(null_config_uses_defaults_and_empty_pools_are_rejected) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    const struct resolver_config no_workers = {.workers = 0, .queue_capacity = 1};
+    const struct resolver_config no_queue = {.workers = 1, .queue_capacity = 0};
+    ck_assert_ptr_null(resolver_new(s, &no_workers));
+    ck_assert_ptr_null(resolver_new(s, &no_queue));
+    ck_assert_ptr_null(resolver_new(NULL, NULL));
+
+    struct received received = {.resolver = resolver_new(s, NULL)};
+    ck_assert_ptr_nonnull(received.resolver);
+    selector_id owner;
+    const fd_handler handler = {.handle_block = take_result};
+    ck_assert_int_eq(selector_register(s, 0, &handler, OP_NOOP, &received, &owner),
+                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(resolver_submit(received.resolver, "127.0.0.1", 80, owner, &received.id),
+                     RESOLVER_OK);
+    poll_until_received(s, &received);
+    ck_assert_int_eq(received.result.gai_error, 0);
     freeaddrinfo(received.result.addrs);
     resolver_destroy(received.resolver);
     selector_destroy(s);
@@ -335,6 +447,9 @@ Suite *test_suite(void) {
     tcase_add_test(tc,
                    queued_running_and_done_jobs_can_be_cancelled_without_delivering_stale_results);
     tcase_add_test(tc, zeroed_job_id_never_cancels_the_live_job_in_slot_zero);
+    tcase_add_test(tc, host_length_is_bounded_at_255_bytes);
+    tcase_add_test(tc, several_workers_deliver_every_job_exactly_once);
+    tcase_add_test(tc, null_config_uses_defaults_and_empty_pools_are_rejected);
     tcase_add_test(tc, unclaimed_results_are_released_and_shutdown_discards_jobs);
     tcase_add_test(tc, owner_can_request_shutdown_while_a_completion_is_being_delivered);
     tcase_add_test(tc, single_worker_delivers_in_fifo_order);
