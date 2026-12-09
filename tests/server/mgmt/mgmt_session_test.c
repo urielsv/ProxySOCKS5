@@ -177,6 +177,11 @@ static size_t drive(struct harness *harness, char *buf, size_t cap, const char *
                 }
             }
         }
+        if (until != NULL) {
+            /* A reply can reach the client just after poll times out. Bound this
+             * selector step so the next iteration can read it. */
+            selector_wake(harness->selector);
+        }
         ck_assert_int_eq(selector_select(harness->selector), SELECTOR_SUCCESS);
         if (harness->client < 0) {
             continue;

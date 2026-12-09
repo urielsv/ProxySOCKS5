@@ -45,9 +45,10 @@ CHECK_CFLAGS = $(patsubst -I%,-isystem %,$(shell pkg-config --cflags check)) -It
 CHECK_LIBS   = $(shell pkg-config --libs check)
 
 CORE_SRCS   := $(wildcard src/common/*.c src/core/*.c)
-SERVER_SRCS := $(wildcard src/server/*/*.c)
+SERVER_SRCS := $(filter-out src/server/main.c,$(wildcard src/server/*.c src/server/*/*.c))
 CLIENT_SRCS := $(filter-out src/client/main.c,$(wildcard src/client/*.c))
-DERIVED_SRCS := src/common/buffer.c src/common/buffer.h src/common/util.h \
+DERIVED_SRCS := src/server/options.c src/server/main.c src/server/socks5/session.c \
+                src/common/buffer.c src/common/buffer.h src/common/util.h \
                 src/common/parser.c src/common/parser.h \
                 src/common/netutil.c src/common/netutil.h \
                 src/common/cli.c src/common/cli.h \
