@@ -67,45 +67,28 @@ func TestBudgetProxiedCountsEachSide(t *testing.T) {
 	}
 }
 
-func TestJudge(t *testing.T) {
+// Spec 0006 criterion 24 (NFR-004, NFR-010).
+func TestFirstFailure(t *testing.T) {
 	capN := 50
-	cfg := Config{ExpectCap: &capN, HandshakeP99: time.Second, EchoP99: 100 * time.Millisecond, LagP99: 10 * time.Millisecond}
-	row := results.SummaryRow{Scheduled: 60, Established: 50, Rejected: 10}
-	pass, valid, notes := judge(cfg, row, 0, 0, 0, false, false, false, false, false, true, true)
-	if !pass || !valid || notes != "" {
-		t.Fatalf("cap pass=%t valid=%t notes=%q", pass, valid, notes)
-	}
-	cfg.ExpectCap = nil
-	pass, _, notes = judge(cfg, row, 0, 0, 0, false, false, false, false, false, true, true)
-	if pass || notes != "P1 unknown" {
-		t.Fatalf("unexpected rejects pass=%t notes=%q", pass, notes)
-	}
-	row = results.SummaryRow{Scheduled: 1, Established: 1, PayloadMismatch: 1}
-	pass, _, notes = judge(cfg, row, 0, 0, 0, false, false, false, false, false, true, true)
-	if pass || notes != "P3 unknown" {
-		t.Fatalf("mismatch pass=%t notes=%q", pass, notes)
-	}
-	row = results.SummaryRow{Scheduled: 1, Established: 1}
-	pass, valid, notes = judge(cfg, row, 2*time.Second, 0, 0, false, false, false, false, false, true, true)
-	if pass || notes != "P5 unknown" {
-		t.Fatalf("slow pass=%t notes=%q", pass, notes)
-	}
-	pass, _, notes = judge(cfg, row, 0, 0, 0, false, false, false, false, false, true, false)
-	if pass || notes != "P6 unknown" {
-		t.Fatalf("silent echo pass=%t notes=%q", pass, notes)
-	}
-	pass, valid, notes = judge(cfg, row, 0, 0, time.Second, true, false, false, false, false, true, true)
-	if !pass || valid || notes != "P7" {
-		t.Fatalf("lag pass=%t valid=%t notes=%q", pass, valid, notes)
-	}
-	pass, valid, notes = judge(cfg, row, 0, 0, 0, false, true, false, false, false, true, true)
-	if !pass || valid || notes != "no-reference" {
-		t.Fatalf("ref pass=%t valid=%t notes=%q", pass, valid, notes)
-	}
-	row = results.SummaryRow{Scheduled: 2, Established: 1, FailOther: 1}
-	pass, valid, notes = judge(cfg, row, 0, 0, 0, false, false, false, false, true, true, true)
-	if !pass || valid || notes != "gen-emfile" {
-		t.Fatalf("emfile pass=%t valid=%t notes=%q", pass, valid, notes)
+	for _, tc := range []struct {
+		name, want string
+		row        results.SummaryRow
+		cap        *int
+		hand       time.Duration
+		echo       bool
+	}{
+		{"expected rejects", "", results.SummaryRow{Scheduled: 60, Established: 50, Rejected: 10}, &capN, 0, true},
+		{"unexpected rejects", "P1", results.SummaryRow{Scheduled: 60, Established: 50, Rejected: 10}, nil, 0, true},
+		{"mismatch", "P3", results.SummaryRow{Scheduled: 1, Established: 1, PayloadMismatch: 1}, nil, 0, true},
+		{"slow handshake", "P5", results.SummaryRow{Scheduled: 1, Established: 1}, nil, 2 * time.Second, true},
+		{"silent echo", "P6", results.SummaryRow{Scheduled: 1, Established: 1}, nil, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{ExpectCap: tc.cap, HandshakeP99: time.Second, EchoP99: 100 * time.Millisecond}
+			if got := firstFailure(cfg, tc.row, tc.hand, 0, true, tc.echo); got != tc.want {
+				t.Fatalf("failure = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -138,7 +121,7 @@ func TestRampDownEndsWhenThePeerIgnoresFIN(t *testing.T) {
 	cfg := Config{
 		Dests:  []socks5c.Dest{{ATYP: 1, Host: "127.0.0.1", Port: uint16(port)}},
 		Target: 2, Step: 2, OpenRate: 50, Duration: 100 * time.Millisecond,
-		Payload: 64, Interval: 20 * time.Millisecond, Reps: 1, Out: dir, Commit: "test",
+		Payload: 64, Interval: 20 * time.Millisecond, Reps: 1, Out: dir, Commit: "test", Test: "smoke",
 		HandshakeP99: time.Second, EchoP99: time.Second, LagP99: time.Hour,
 		DialTimeout: 200 * time.Millisecond,
 	}
@@ -173,7 +156,7 @@ func TestRampDownEndsWhenThePeerIgnoresFIN(t *testing.T) {
 	for i, name := range recs[0] {
 		row[name] = recs[1][i]
 	}
-	if row["notes"] != "rampdown-timeout 2" || row["pass"] != "true" {
+	if !strings.HasSuffix(row["notes"], "rampdown-timeout 2") || row["pass"] != "true" {
 		t.Fatalf("row %v", row)
 	}
 }

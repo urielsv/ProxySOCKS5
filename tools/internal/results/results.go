@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -62,6 +63,12 @@ type SummaryRow struct {
 	HandshakeP50, HandshakeP99, HandshakeMax     uint64
 	EchoP50, EchoP99, EchoMax                    uint64
 	LagP99                                       uint64
+	Goodput, ReferenceGoodput                    uint64
+	ReferenceRatio                               float64
+}
+
+func (r SummaryRow) bulk() bool {
+	return r.Workload == "bulk-down" || r.Workload == "bulk-up"
 }
 
 // SummaryHeader is the summary.csv column order.
@@ -78,7 +85,7 @@ func SummaryHeader() []string {
 		"fail_other", "closed_unexpected", "payload_mismatch",
 		"handshake_us_p50", "handshake_us_p99", "handshake_us_max",
 		"echo_us_p50", "echo_us_p99", "echo_us_max", "schedule_lag_us_p99",
-		"pass", "valid", "notes",
+		"goodput_bps", "reference_goodput_bps", "reference_ratio", "pass", "valid", "notes",
 	)
 	return h
 }
@@ -93,33 +100,69 @@ func (r SummaryRow) record() []string {
 	for _, n := range r.FailReply {
 		out = append(out, u(n))
 	}
+	goodput, refGoodput, ratio := "", "", ""
+	if r.bulk() {
+		goodput = u(r.Goodput)
+		if r.ReferenceGoodput > 0 {
+			refGoodput = u(r.ReferenceGoodput)
+			ratio = strconv.FormatFloat(r.ReferenceRatio, 'f', -1, 64)
+		}
+	}
 	out = append(out,
 		u(r.FailOther), u(r.ClosedUnexpected), u(r.PayloadMismatch),
 		u(r.HandshakeP50), u(r.HandshakeP99), u(r.HandshakeMax),
 		u(r.EchoP50), u(r.EchoP99), u(r.EchoMax), u(r.LagP99),
-		strconv.FormatBool(r.Pass), strconv.FormatBool(r.Valid), r.Notes,
+		goodput, refGoodput, ratio, strconv.FormatBool(r.Pass), strconv.FormatBool(r.Valid), r.Notes,
 	)
 	return out
 }
 
 func u(n uint64) string { return strconv.FormatUint(n, 10) }
 
+// Older hold files have no bulk columns between schedule lag and pass/valid/notes.
+func withoutBulkColumns(record []string) []string {
+	first := len(record) - 6
+	return append(record[:first:first], record[len(record)-3:]...)
+}
+
+// CheckReference applies the direct-pass and bulk headroom checks to one point.
+func (r *SummaryRow) CheckReference(direct SummaryRow, found bool, minRatio float64) string {
+	if !found {
+		return "no-reference"
+	}
+	if direct.Proxied || !direct.Pass || !direct.Valid {
+		return "reference-invalid"
+	}
+	if !r.bulk() {
+		return ""
+	}
+	r.ReferenceGoodput = direct.Goodput
+	if r.Goodput == 0 || direct.Goodput == 0 {
+		return "reference-ratio"
+	}
+	r.ReferenceRatio = float64(direct.Goodput) / float64(r.Goodput)
+	if r.ReferenceRatio < minRatio {
+		return "reference-ratio"
+	}
+	return ""
+}
+
 // SeriesRow is one second. Absent measurements stay blank, not zero.
 type SeriesRow struct {
-	RunID, Point                        string
-	Rep                                 int
-	Proxied                             bool
-	TSec                                int
-	Established, Opens, Failures        uint64
-	BytesDown, BytesUp                  uint64
-	LatencyP50, LatencyP99, LagP99      uint64
-	GenCore                             float64
-	GenCoreOK                           bool
-	MockCoreOK, ProxyCPUOK, ProxyRSSOK  bool
-	ProxyFDsOK, ListenOK, TimeWaitOK    bool
-	MockCore, ProxyCPU                  float64
-	ProxyRSS                            uint64
-	ProxyFDs, ListenOverflows, TimeWait int
+	RunID, Point                       string
+	Rep                                int
+	Proxied                            bool
+	TSec                               int
+	Established, Opens, Failures       uint64
+	BytesDown, BytesUp                 uint64
+	LatencyP50, LatencyP99, LagP99     uint64
+	GenCore                            float64
+	GenCoreOK                          bool
+	MockCoreOK, ProxyCPUOK, ProxyRSSOK bool
+	ProxyFDsOK, ListenOK, TimeWaitOK   bool
+	MockCore, ProxyCPU                 float64
+	ProxyRSS, ListenOverflows          uint64
+	ProxyFDs, TimeWait                 int
 }
 
 // SeriesHeader is the timeseries.csv column order from the design.
@@ -158,7 +201,7 @@ func (r SeriesRow) record() []string {
 		u(r.LatencyP50), u(r.LatencyP99), u(r.LagP99),
 		optF(r.GenCoreOK, r.GenCore), optF(r.MockCoreOK, r.MockCore), optF(r.ProxyCPUOK, r.ProxyCPU),
 		optU(r.ProxyRSSOK, r.ProxyRSS), optI(r.ProxyFDsOK, r.ProxyFDs),
-		optI(r.ListenOK, r.ListenOverflows), optI(r.TimeWaitOK, r.TimeWait),
+		optU(r.ListenOK, r.ListenOverflows), optI(r.TimeWaitOK, r.TimeWait),
 	}
 }
 
@@ -172,12 +215,13 @@ type RefKey struct {
 // Writer appends summary and timeseries rows. The header is written only when
 // the file is empty, so a second open of the same directory continues it.
 type Writer struct {
-	dir  string
-	mu   sync.Mutex
-	sum  *os.File
-	ser  *os.File
-	sumW *csv.Writer
-	serW *csv.Writer
+	dir            string
+	mu             sync.Mutex
+	sum            *os.File
+	ser            *os.File
+	sumW           *csv.Writer
+	summaryColumns int
+	serW           *csv.Writer
 }
 
 // Open creates the run directory and the hist directory.
@@ -187,39 +231,56 @@ func Open(dir string) (*Writer, error) {
 	}
 	w := &Writer{dir: dir}
 	var err error
-	if w.sum, w.sumW, err = openCSV(filepath.Join(dir, "summary.csv"), SummaryHeader()); err != nil {
+	header := SummaryHeader()
+	if w.sum, w.sumW, w.summaryColumns, err = openCSV(filepath.Join(dir, "summary.csv"), header, withoutBulkColumns(header)); err != nil {
 		return nil, err
 	}
-	if w.ser, w.serW, err = openCSV(filepath.Join(dir, "timeseries.csv"), SeriesHeader()); err != nil {
+	if w.ser, w.serW, _, err = openCSV(filepath.Join(dir, "timeseries.csv"), SeriesHeader(), nil); err != nil {
 		_ = w.sum.Close()
 		return nil, err
 	}
 	return w, nil
 }
 
-func openCSV(path string, header []string) (*os.File, *csv.Writer, error) {
+func openCSV(path string, header, legacyHeader []string) (*os.File, *csv.Writer, int, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	st, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
+	columns := len(header)
 	cw := csv.NewWriter(f)
 	if st.Size() == 0 {
 		if err := cw.Write(header); err != nil {
 			_ = f.Close()
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		cw.Flush()
 		if err := cw.Error(); err != nil {
 			_ = f.Close()
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
-	return f, cw, nil
+	if st.Size() != 0 {
+		existing, err := csv.NewReader(f).Read()
+		if err != nil {
+			_ = f.Close()
+			return nil, nil, 0, err
+		}
+		switch {
+		case slices.Equal(existing, header):
+		case len(legacyHeader) > 0 && slices.Equal(existing, legacyHeader):
+			columns = len(existing)
+		default:
+			_ = f.Close()
+			return nil, nil, 0, fmt.Errorf("results: unexpected CSV header in %s", path)
+		}
+	}
+	return f, cw, columns, nil
 }
 
 // Close flushes and closes the CSV files.
@@ -276,7 +337,14 @@ func (w *Writer) StubREADME(id string) error {
 func (w *Writer) Summary(r SummaryRow) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := w.sumW.Write(r.record()); err != nil {
+	record := r.record()
+	if w.summaryColumns < len(record) {
+		if r.bulk() {
+			return fmt.Errorf("results: bulk metrics require a new run directory")
+		}
+		record = withoutBulkColumns(record)
+	}
+	if err := w.sumW.Write(record); err != nil {
 		return err
 	}
 	w.sumW.Flush()
@@ -350,7 +418,12 @@ func ReadReference(path string) (map[RefKey]SummaryRow, error) {
 		if err != nil {
 			return nil, fmt.Errorf("results: payload_mismatch: %w", err)
 		}
+		goodput, err := parseU(field(rec, col, "goodput_bps"))
+		if err != nil {
+			return nil, fmt.Errorf("results: goodput_bps: %w", err)
+		}
 		row := SummaryRow{
+			Goodput:         goodput,
 			Test:            field(rec, col, "test"),
 			Variant:         field(rec, col, "variant"),
 			Workload:        field(rec, col, "workload"),

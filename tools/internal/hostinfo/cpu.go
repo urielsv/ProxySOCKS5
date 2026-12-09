@@ -48,6 +48,12 @@ func NewCPUSampler(root string) *CPUSampler {
 // MaxBusyPct is the busiest allowed CPU, 0–100 and above if a CPU was saturated
 // for more than the wall interval. The first call returns 0; it only stores a baseline.
 func (s *CPUSampler) MaxBusyPct() float64 {
+	pct, _ := s.BusyPct()
+	return pct
+}
+
+// BusyPct distinguishes a measured zero from a missing comparison sample.
+func (s *CPUSampler) BusyPct() (float64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.useProc {
@@ -64,13 +70,14 @@ func (s *CPUSampler) path(parts ...string) string {
 	return filepath.Join(all...)
 }
 
-func (s *CPUSampler) procPct() float64 {
+func (s *CPUSampler) procPct() (float64, bool) {
 	cur, err := parseStat(s.path("proc", "stat"))
 	if err != nil || s.prev == nil {
 		s.prev = cur
-		return 0
+		return 0, false
 	}
 	max := 0.0
+	measured := false
 	for id, now := range cur {
 		if s.allowed != nil {
 			if _, ok := s.allowed[id]; !ok {
@@ -82,6 +89,7 @@ func (s *CPUSampler) procPct() float64 {
 			continue
 		}
 		dt := now.total - was.total
+		measured = true
 		idle := uint64(0)
 		if now.idle > was.idle {
 			idle = now.idle - was.idle
@@ -96,38 +104,42 @@ func (s *CPUSampler) procPct() float64 {
 		}
 	}
 	s.prev = cur
-	return max
+	return max, measured
 }
 
-func (s *CPUSampler) processPct() float64 {
+func (s *CPUSampler) processPct() (float64, bool) {
 	now := time.Now()
-	cpu := selfCPU()
+	cpu, ok := selfCPU()
+	if !ok {
+		s.procInit = false
+		return 0, false
+	}
 	if !s.procInit {
 		s.procInit = true
 		s.procStart = now
 		s.procCPU = cpu
-		return 0
+		return 0, false
 	}
 	wall := now.Sub(s.procStart)
 	used := cpu - s.procCPU
 	s.procStart = now
 	s.procCPU = cpu
-	if wall <= 0 || used <= 0 {
-		return 0
+	if wall <= 0 || used < 0 {
+		return 0, false
 	}
 	n := runtime.GOMAXPROCS(0)
 	if n < 1 {
 		n = 1
 	}
-	return float64(used) / float64(wall) / float64(n) * 100
+	return float64(used) / float64(wall) / float64(n) * 100, true
 }
 
-func selfCPU() time.Duration {
+func selfCPU() (time.Duration, bool) {
 	var r syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &r); err != nil {
-		return 0
+		return 0, false
 	}
-	return time.Duration(r.Utime.Nano()) + time.Duration(r.Stime.Nano())
+	return time.Duration(r.Utime.Nano()) + time.Duration(r.Stime.Nano()), true
 }
 
 func parseStat(path string) (map[int]cpuTimes, error) {
