@@ -4,6 +4,7 @@
 #include "session.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -13,10 +14,12 @@
 #include "common/log.h"
 #include "common/netutil.h"
 #include "connector.h"
+#include "core/resolver.h"
 #include "core/stm.h"
 #include "hello.h"
 #include "relay.h"
 #include "server/access/access.h"
+#include "server/access/accesslog.h"
 #include "server/access/metrics.h"
 #include "server/access/settings.h"
 #include "server/access/users.h"
@@ -27,6 +30,7 @@ enum session_state {
     AUTH_READ,
     AUTH_WRITE,
     REQUEST_READ,
+    RESOLVING,
     CONNECTING,
     REPLY_WRITE,
     RELAY,
@@ -42,9 +46,12 @@ struct socks5_session {
     struct socks5_server_deps deps;
     struct socks5_session_link link;
     int client_fd, attempt_fd, dest_fd;
+    selector_id client_id;
     unsigned references;
     bool ending, client_eof, owns_client;
-    int64_t deadline, last_activity;
+    bool reached_request, authenticated, connected, job_pending;
+    int reply;
+    int64_t deadline, last_activity, started_ms, resolve_started;
     uint32_t handshake_ms;
     size_t buffer_size;
     buffer input, output;
@@ -54,12 +61,22 @@ struct socks5_session {
         struct request_parser request;
     } parser;
     uint8_t method;
+    struct request_dest requested;
+    struct sockaddr_storage client_addr;
+    socklen_t client_len;
+    time_t started;
+    resolver_job_id job;
+    uint8_t username[USERS_NAME_MAX];
+    uint8_t username_len;
+    struct access_session access;
     struct connector connector;
     struct relay relay;
     uint8_t storage[];
 };
 
 static const fd_handler session_handler;
+
+static unsigned connect_result(struct socks5_session *s, enum connector_status status);
 
 static int64_t now_ms(void) {
     struct timespec now;
@@ -97,8 +114,65 @@ static unsigned fail_after_write(struct socks5_session *s, bool queued) {
     return FAIL_WRITE;
 }
 
+static void count_reply(struct socks5_session *s, enum socks5_reply reply) {
+    s->reply = (int)reply;
+    metrics_reply(s->deps.access->metrics, (uint8_t)reply);
+}
+
 static unsigned fail_request(struct socks5_session *s, enum socks5_reply reply) {
-    return fail_after_write(s, request_marshal_reply(&s->output, reply, NULL));
+    bool queued = request_marshal_reply(&s->output, reply, NULL);
+    if (queued) {
+        count_reply(s, reply);
+    }
+    return fail_after_write(s, queued);
+}
+
+static struct connector_env connector_env(struct socks5_session *s) {
+    return (struct connector_env){
+        .selector = s->deps.selector,
+        .handler = &session_handler,
+        .data = s,
+        .listeners = s->deps.listeners,
+        .settings = s->deps.access->settings,
+        .metrics = s->deps.access->metrics,
+    };
+}
+
+static unsigned start_address(struct socks5_session *s, const struct sockaddr *address,
+                              socklen_t len) {
+    struct connector_env env = connector_env(s);
+    connector_init_address(&s->connector, &env, address, len);
+    return connect_result(s, connector_start(&s->connector));
+}
+
+static void cancel_resolve(struct socks5_session *s) {
+    if (!s->job_pending || s->deps.resolver == NULL) {
+        s->job_pending = false;
+        return;
+    }
+    resolver_cancel(s->deps.resolver, s->job);
+    s->job_pending = false;
+}
+
+static unsigned resolve_failure(struct socks5_session *s, uint64_t latency) {
+    metrics_resolve(s->deps.access->metrics, false, latency);
+    return fail_request(s, SOCKS5_REPLY_HOST_UNREACHABLE);
+}
+
+static unsigned submit_name(struct socks5_session *s, const char *name, uint16_t port) {
+    int64_t now = now_ms();
+    if (s->deps.resolver == NULL || now < 0) {
+        return fail_request(s, SOCKS5_REPLY_GENERAL_FAILURE);
+    }
+    enum resolver_status status =
+        resolver_submit(s->deps.resolver, name, port, s->client_id, &s->job);
+    if (status != RESOLVER_OK) {
+        return fail_request(s, SOCKS5_REPLY_GENERAL_FAILURE);
+    }
+    s->job_pending = true;
+    s->resolve_started = now;
+    s->deadline = now + settings_uint(s->deps.access->settings, SETTING_RESOLVE_TIMEOUT) * 1000u;
+    return RESOLVING;
 }
 
 static unsigned connect_result(struct socks5_session *s, enum connector_status status) {
@@ -124,6 +198,8 @@ static unsigned connect_result(struct socks5_session *s, enum connector_status s
                                (const struct sockaddr *)&address)) {
         return DONE;
     }
+    s->connected = true;
+    count_reply(s, SOCKS5_REPLY_SUCCEEDED);
     int64_t now = now_ms();
     if (now < 0) {
         return DONE;
@@ -133,6 +209,7 @@ static unsigned connect_result(struct socks5_session *s, enum connector_status s
 }
 
 static unsigned process_request(struct socks5_session *s) {
+    s->reached_request = true;
     struct request_parser *p = &s->parser.request;
     enum request_state state = request_consume(p, &s->input);
     if (!request_is_done(state) && !s->client_eof) {
@@ -141,6 +218,7 @@ static unsigned process_request(struct socks5_session *s) {
     if (state != REQUEST_DONE) {
         return fail_request(s, request_error_reply(state));
     }
+    s->requested = p->dest;
     if (p->cmd != REQUEST_CMD_CONNECT) {
         return fail_request(s, SOCKS5_REPLY_COMMAND_NOT_SUPPORTED);
     }
@@ -149,20 +227,32 @@ static unsigned process_request(struct socks5_session *s) {
         return fail_request(s, SOCKS5_REPLY_GENERAL_FAILURE);
     }
     if (target.is_name) {
-        return fail_request(s, SOCKS5_REPLY_HOST_UNREACHABLE);
+        return submit_name(s, target.name, target.port);
     }
+    return start_address(s, (const struct sockaddr *)&target.addr, target.addr_len);
+}
 
-    const struct connector_env env = {
-        .selector = s->deps.selector,
-        .handler = &session_handler,
-        .data = s,
-        .listeners = s->deps.listeners,
-        .settings = s->deps.access->settings,
-        .metrics = s->deps.access->metrics,
+static struct socks5_session *session_from_access(struct access_session *access) {
+    return (struct socks5_session *)((char *)access - offsetof(struct socks5_session, access));
+}
+
+static void session_revoke(struct access_session *access) {
+    socks5_session_end(session_from_access(access));
+}
+
+static void record_auth_failure(struct socks5_session *s, const uint8_t *name, size_t len) {
+    time_t started = time(NULL);
+    struct access_record record = {
+        .started = started < 0 ? 0 : started,
+        .client = s->client_len != 0 ? (const struct sockaddr *)&s->client_addr : NULL,
+        .outcome = ACCESS_OUTCOME_AUTH_FAIL,
+        .requested.kind = ACCESS_DEST_NONE,
     };
-    connector_init_address(&s->connector, &env, (const struct sockaddr *)&target.addr,
-                           target.addr_len);
-    return connect_result(s, connector_start(&s->connector));
+    if (users_valid_name(name, len)) {
+        record.username = name;
+        record.username_len = len;
+    }
+    accesslog_append(s->deps.access->log, &record);
 }
 
 static unsigned process_auth(struct socks5_session *s) {
@@ -174,11 +264,22 @@ static unsigned process_auth(struct socks5_session *s) {
     if (state != AUTH_DONE) {
         return AUTH_READ;
     }
-    bool accepted =
-        users_authenticate(s->deps.access->users, p->uname, p->ulen, p->passwd, p->plen) != NULL;
+    struct users_entry *user =
+        users_authenticate(s->deps.access->users, p->uname, p->ulen, p->passwd, p->plen);
+    metrics_auth(s->deps.access->metrics, user != NULL);
+    if (user != NULL) {
+        s->username_len = p->ulen;
+        memcpy(s->username, p->uname, p->ulen);
+        s->authenticated = true;
+        s->access.kind = ACCESS_SESSION_SOCKS;
+        s->access.revoke = session_revoke;
+        users_attach(s->deps.access->users, user, &s->access);
+    } else {
+        record_auth_failure(s, p->uname, p->ulen);
+    }
     auth_parser_wipe(p);
-    bool queued = auth_marshal(&s->output, accepted ? AUTH_STATUS_OK : AUTH_STATUS_FAIL);
-    return accepted ? (queued ? AUTH_WRITE : DONE) : fail_after_write(s, queued);
+    bool queued = auth_marshal(&s->output, user != NULL ? AUTH_STATUS_OK : AUTH_STATUS_FAIL);
+    return user != NULL ? (queued ? AUTH_WRITE : DONE) : fail_after_write(s, queued);
 }
 
 static unsigned process_hello(struct socks5_session *s) {
@@ -302,7 +403,12 @@ static uint32_t idle_ms(const struct socks5_session *s) {
     return settings_uint(s->deps.access->settings, SETTING_IDLE_TIMEOUT) * 1000u;
 }
 
-static unsigned relay_result(struct socks5_session *s, enum relay_status status, size_t moved) {
+static unsigned relay_result(struct socks5_session *s, enum relay_status status, size_t moved,
+                             uint64_t up, uint64_t down) {
+    if (up != 0 || down != 0) {
+        metrics_bytes(s->deps.access->metrics, up, down);
+        users_add_bytes(&s->access, up, down);
+    }
     if (status != RELAY_OK || !relay_interests(s)) {
         return DONE;
     }
@@ -319,14 +425,51 @@ static unsigned relay_read(struct selector_key *key) {
     struct socks5_session *s = key->data;
     size_t moved = 0;
     enum relay_status status = relay_on_readable(&s->relay, key->fd, &moved);
-    return relay_result(s, status, moved);
+    return relay_result(s, status, moved, 0, 0);
 }
 
 static unsigned relay_write(struct selector_key *key) {
     struct socks5_session *s = key->data;
+    uint64_t up = s->relay.bytes_up;
+    uint64_t down = s->relay.bytes_down;
     size_t moved = 0;
     enum relay_status status = relay_on_writable(&s->relay, key->fd, &moved);
-    return relay_result(s, status, moved);
+    return relay_result(s, status, moved, s->relay.bytes_up - up, s->relay.bytes_down - down);
+}
+
+static unsigned resolve_ready(struct selector_key *key) {
+    struct socks5_session *s = key->data;
+    if (!s->job_pending || s->deps.resolver == NULL) {
+        return RESOLVING;
+    }
+    struct resolver_result result;
+    enum resolver_status status = resolver_take(s->deps.resolver, s->job, &result);
+    s->job_pending = false;
+    if (status != RESOLVER_OK) {
+        log_emit(LOG_LEVEL_WARN, "resolver result discarded");
+        return resolve_failure(s, 0);
+    }
+    if (result.gai_error != 0 || result.addrs == NULL) {
+        if (result.addrs != NULL) {
+            freeaddrinfo(result.addrs);
+        }
+        return resolve_failure(s, result.latency_ms);
+    }
+    metrics_resolve(s->deps.access->metrics, true, result.latency_ms);
+    struct connector_env env = connector_env(s);
+    connector_init_list(&s->connector, &env, result.addrs);
+    return connect_result(s, connector_start(&s->connector));
+}
+
+static unsigned resolve_timeout(struct selector_key *key) {
+    struct socks5_session *s = key->data;
+    if (!expired(s)) {
+        return arm_deadline(s) ? RESOLVING : DONE;
+    }
+    int64_t now = now_ms();
+    uint64_t latency = now >= s->resolve_started ? (uint64_t)(now - s->resolve_started) : 0;
+    cancel_resolve(s);
+    return resolve_failure(s, latency);
 }
 
 static unsigned relay_timeout(struct selector_key *key) {
@@ -347,6 +490,10 @@ static void arrive(unsigned state, struct selector_key *key) {
     case DONE:
         socks5_session_end(s);
         return;
+    case RESOLVING:
+        ok = selector_set_interest(key->s, s->client_fd, OP_NOOP) == SELECTOR_SUCCESS &&
+             arm_deadline(s);
+        break;
     case CONNECTING:
         ok = selector_set_interest(key->s, s->client_fd, OP_NOOP) == SELECTOR_SUCCESS &&
              selector_set_timeout(key->s, s->client_fd, 0) == SELECTOR_SUCCESS;
@@ -396,6 +543,7 @@ static const struct state_definition states[STATE_COUNT] = {
     [AUTH_READ] = {AUTH_READ, arrive, NULL, read_handshake, NULL, NULL, phase_timeout},
     [AUTH_WRITE] = {AUTH_WRITE, arrive, NULL, NULL, write_handshake, NULL, phase_timeout},
     [REQUEST_READ] = {REQUEST_READ, arrive, NULL, read_handshake, NULL, NULL, phase_timeout},
+    [RESOLVING] = {RESOLVING, arrive, NULL, NULL, NULL, resolve_ready, resolve_timeout},
     [CONNECTING] = {CONNECTING, arrive, NULL, NULL, connect_ready, NULL, connect_timeout},
     [REPLY_WRITE] = {REPLY_WRITE, arrive, NULL, NULL, write_handshake, NULL, phase_timeout},
     [RELAY] = {RELAY, arrive, NULL, relay_read, relay_write, NULL, relay_timeout},
@@ -433,6 +581,13 @@ static void session_timeout(struct selector_key *key) {
     release(s);
 }
 
+static void session_block(struct selector_key *key) {
+    struct socks5_session *s = key->data;
+    ++s->references;
+    stm_handler_block(&s->stm, key);
+    release(s);
+}
+
 static void session_close_fd(struct selector_key *key) {
     struct socks5_session *s = key->data;
     if (key->fd == s->client_fd && !s->owns_client) {
@@ -461,6 +616,7 @@ static void session_close_fd(struct selector_key *key) {
 static const fd_handler session_handler = {
     .handle_read = session_read,
     .handle_write = session_write,
+    .handle_block = session_block,
     .handle_timeout = session_timeout,
     .handle_close = session_close_fd,
 };
@@ -475,12 +631,62 @@ static void unregister_fd(struct socks5_session *s, int fd) {
     }
 }
 
+static void fill_requested(const struct request_dest *dest, struct access_dest *out) {
+    out->port = dest->port;
+    switch (dest->atyp) {
+    case REQUEST_ATYP_IPV4:
+        out->kind = ACCESS_DEST_IPV4;
+        memcpy(&out->addr.v4, dest->addr, sizeof(out->addr.v4));
+        return;
+    case REQUEST_ATYP_IPV6:
+        out->kind = ACCESS_DEST_IPV6;
+        memcpy(&out->addr.v6, dest->addr, sizeof(out->addr.v6));
+        return;
+    case REQUEST_ATYP_DOMAIN:
+        out->kind = ACCESS_DEST_DOMAIN;
+        out->addr.domain.name = dest->addr;
+        out->addr.domain.len = dest->len;
+        return;
+    default:
+        out->kind = ACCESS_DEST_NONE;
+        return;
+    }
+}
+
+static void record_session(struct socks5_session *s) {
+    if (!s->reached_request) {
+        return;
+    }
+    int64_t now = now_ms();
+    struct access_record record = {
+        .started = s->started,
+        .duration_ms = now >= s->started_ms ? (uint64_t)(now - s->started_ms) : 0,
+        .client = s->client_len != 0 ? (const struct sockaddr *)&s->client_addr : NULL,
+        .outcome = s->reply < 0 ? ACCESS_OUTCOME_NO_REPLY : ACCESS_OUTCOME_REPLY,
+        .reply = s->reply < 0 ? 0 : (uint8_t)s->reply,
+        .bytes_up = s->relay.bytes_up,
+        .bytes_down = s->relay.bytes_down,
+    };
+    if (s->authenticated) {
+        record.username = s->username;
+        record.username_len = s->username_len;
+    }
+    fill_requested(&s->requested, &record.requested);
+    if (s->connected && s->connector.peer_len != 0) {
+        record.connected = (const struct sockaddr *)&s->connector.peer;
+    }
+    accesslog_append(s->deps.access->log, &record);
+}
+
 void socks5_session_end(struct socks5_session *s) {
     if (s->ending) {
         return;
     }
     s->ending = true;
     ++s->references;
+    record_session(s);
+    users_detach(s->deps.access->users, &s->access);
+    cancel_resolve(s);
     connector_release(&s->connector);
     if (s->relay.dissector != NULL && s->relay.dissector->destroy != NULL) {
         s->relay.dissector->destroy(s->relay.dissector_state);
@@ -495,8 +701,6 @@ void socks5_session_end(struct socks5_session *s) {
 struct socks5_session *socks5_session_new(struct socks5_server *srv,
                                           const struct socks5_server_deps *deps, int client_fd,
                                           const struct sockaddr *client, socklen_t len) {
-    (void)client;
-    (void)len;
     size_t size = settings_uint(deps->access->settings, SETTING_IO_BUFFER_SIZE);
     int64_t now = now_ms();
     if (now < 0) {
@@ -511,6 +715,16 @@ struct socks5_session *socks5_session_new(struct socks5_server *srv,
     s->link.session = s;
     s->client_fd = client_fd;
     s->attempt_fd = s->dest_fd = -1;
+    s->reply = -1;
+    s->started_ms = now;
+    s->started = time(NULL);
+    if (s->started < 0) {
+        s->started = 0;
+    }
+    if (client != NULL && len != 0 && len <= sizeof(s->client_addr)) {
+        memcpy(&s->client_addr, client, len);
+        s->client_len = len;
+    }
     s->buffer_size = size;
     s->handshake_ms = settings_uint(deps->access->settings, SETTING_HANDSHAKE_TIMEOUT) * 1000u;
     s->deadline = now + s->handshake_ms;
@@ -519,7 +733,7 @@ struct socks5_session *socks5_session_new(struct socks5_server *srv,
     hello_parser_init(&s->parser.hello);
     if (!stm_init(&s->stm) || !buffer_init(&s->input, size, s->storage) ||
         !buffer_init(&s->output, size, s->storage + size) ||
-        selector_register(deps->selector, client_fd, &session_handler, OP_READ, s, NULL) !=
+        selector_register(deps->selector, client_fd, &session_handler, OP_READ, s, &s->client_id) !=
             SELECTOR_SUCCESS) {
         free(s);
         return NULL;

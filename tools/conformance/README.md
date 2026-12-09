@@ -14,7 +14,9 @@ make conformance
 make conformance PROFILE=asan
 ```
 
-The target builds both C programs for the selected profile and passes their paths to pytest as `SOCKS5D` and `SOCKS5CTL`. It passes `WRAPPER` as `SOCKS5D_WRAPPER` and inherits the profile's sanitizer options. The proxy process fixture that consumes these variables belongs to 0001/T4.
+The target builds both C programs for the selected profile and passes their paths to pytest as `SOCKS5D` and `SOCKS5CTL`. It passes `WRAPPER` as `SOCKS5D_WRAPPER` and inherits the profile's sanitizer options. When `WRAPPER` contains valgrind it sets `CONFORMANCE_TIME_SCALE` to 10, which stretches how long a proxy may take to accept connections.
+
+`proxy` is a session fixture: a `socks5d` with `allow-loopback on`. `proxy_with(settings)` is the same proxy cached per settings dict; tests must not change it. `fresh_proxy` is a new process for a test that changes settings or users, or kills sessions. Teardown sends `SIGTERM` and fails the test unless the process exits 0 within 10 seconds and stderr has no sanitizer or valgrind report.
 
 The pytest report header prints `CONFORMANCE_SEED`. Set it to replay a run with the same random input and chunk boundaries.
 

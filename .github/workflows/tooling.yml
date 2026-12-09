@@ -38,6 +38,13 @@ jobs:
           test -z "$(gofmt -l .)"
           go vet ./...
           go test -race ./...
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Stress chart tests
+        run: |
+          python -m pip install -r tools/stress/requirements.txt
+          python -m pytest -q tools/stress/plot_test.py
       - name: Shell syntax of tool scripts
         run: |
           for d in tools/stress tools/lab tools/profile; do

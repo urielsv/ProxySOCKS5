@@ -30,6 +30,8 @@ import (
 // a negative duration holds that level until ctx ends.
 type Config struct {
 	Proxy        string
+	ProxyPID     int
+	MockStats    []string
 	Dests        []socks5c.Dest
 	Srcs         []*net.TCPAddr
 	User         string
@@ -303,7 +305,7 @@ type pointStats struct {
 	failReply                                    [8]atomic.Uint64
 	closed, mismatch, rampTimeout                atomic.Uint64
 	bytesDown, bytesUp                           atomic.Uint64
-	addrExhausted, emfile                        atomic.Bool
+	addrExhausted, emfile, connectTimeout        atomic.Bool
 }
 
 func (s *pointStats) fails() uint64 {
@@ -331,7 +333,7 @@ func runPoint(ctx context.Context, cfg Config, w *results.Writer, id string, rep
 	defer cancel()
 	var st pointStats
 	m := newMetrics()
-	cpu := hostinfo.NewCPUSampler("")
+	telemetry := newPointTelemetry(ctx, cfg)
 	var issued atomic.Int64
 	var wg, handshakes sync.WaitGroup
 	start := time.Now()
@@ -342,18 +344,18 @@ func runPoint(ctx context.Context, cfg Config, w *results.Writer, id string, rep
 	tickStop := make(chan struct{})
 	tickDone := make(chan struct{})
 	var seriesErr error
+	sec := 0
 	go func() {
 		defer close(tickDone)
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
-		sec := 0
 		for {
 			select {
 			case <-tickStop:
 				return
 			case <-ticker.C:
 				sec++
-				if err := writeSecond(w, id, rep, proxied, point, sec, &st, m, cpu); err != nil {
+				if err := writeSecond(ctx, time.Now(), w, id, rep, proxied, point, sec, &st, m, telemetry); err != nil {
 					seriesErr = err
 					return
 				}
@@ -386,19 +388,19 @@ func runPoint(ctx context.Context, cfg Config, w *results.Writer, id string, rep
 	// measured instead of being cut off by the step timer.
 	handshakes.Wait()
 	holdFor(pointCtx, cfg)
+	end := time.Now()
+	telemetry.windowPct, telemetry.windowOK = telemetry.windowCPU.BusyPct()
 	cancel()
-	wg.Wait()
 	close(tickStop)
 	<-tickDone
+	if seriesErr == nil {
+		seriesErr = writeSecond(ctx, end, w, id, rep, proxied, point, sec+1, &st, m, telemetry)
+	}
+	wg.Wait()
 	if seriesErr != nil {
 		return results.SummaryRow{}, seriesErr
 	}
-
-	elapsed := int(time.Since(start).Seconds())
-	if err := writeSecond(w, id, rep, proxied, point, elapsed, &st, m, cpu); err != nil {
-		return results.SummaryRow{}, err
-	}
-	row, err := finishPoint(w, cfg, id, rep, n, int(issued.Load()), &st, m, ref, refChecked)
+	row, err := finishPoint(w, cfg, id, rep, n, int(issued.Load()), &st, m, ref, refChecked, telemetry)
 	return row, err
 }
 
@@ -449,6 +451,10 @@ func runSession(ctx context.Context, cfg Config, st *pointStats, m *metrics, id 
 		st.rejected.Add(1)
 		return
 	case socks5c.FailConnect:
+		var netErr net.Error
+		if errors.As(res.Err, &netErr) && netErr.Timeout() {
+			st.connectTimeout.Store(true)
+		}
 		st.failConnect.Add(1)
 		return
 	case socks5c.FailMethod:
@@ -559,10 +565,10 @@ func recordSpan(r *hdr.Recorder, from, to time.Time) {
 	r.Record(int64(d))
 }
 
-func finishPoint(w *results.Writer, cfg Config, id string, rep, n, issued int, st *pointStats, m *metrics, ref map[results.RefKey]results.SummaryRow, refChecked bool) (results.SummaryRow, error) {
+func finishPoint(w *results.Writer, cfg Config, id string, rep, n, issued int, st *pointStats, m *metrics, ref map[results.RefKey]results.SummaryRow, refChecked bool, telemetry *pointTelemetry) (results.SummaryRow, error) {
 	hand := drain(m.handshake)
-	echo := m.latency.Window()
-	lag := m.lag.Window()
+	echo := drain(m.latency)
+	lag := drain(m.lag)
 	for _, item := range []struct {
 		name string
 		h    *hdr.Histogram
@@ -594,16 +600,40 @@ func finishPoint(w *results.Writer, cfg Config, id string, rep, n, issued int, s
 	for i := range row.FailReply {
 		row.FailReply[i] = st.failReply[i].Load()
 	}
-	refOK := false
-	if refChecked {
-		key := results.RefKey{Test: cfg.Test, Variant: cfg.Variant, Workload: "hold", Payload: cfg.Payload, SessionsTarget: n, Rep: rep}
-		got, ok := ref[key]
-		refOK = ok && got.Pass
+	criterion := firstFailure(cfg, row, nsAt(hand, 99), nsAt(echo, 99), hand.Count() > 0, echo.Count() > 0)
+	row.Pass = criterion == ""
+	row.Valid = true
+	if criterion != "" {
+		row.Notes = criterion + " " + telemetry.cause(criterion, st)
 	}
-	row.Pass, row.Valid, row.Notes = judge(cfg, row,
-		nsAt(hand, 99), nsAt(echo, 99), nsAt(lag, 99), lag.Count() > 0,
-		refChecked, refOK, st.addrExhausted.Load(), st.emfile.Load(),
-		hand.Count() > 0, echo.Count() > 0)
+	var invalid string
+	switch {
+	case st.emfile.Load():
+		row.Pass = true
+		row.Notes = ""
+		invalid = "gen-emfile"
+	case cfg.Test != "smoke" || refChecked:
+		if refChecked || row.Proxied {
+			key := results.RefKey{Test: cfg.Test, Variant: cfg.Variant, Workload: row.Workload, Payload: cfg.Payload, SessionsTarget: n, Rep: rep}
+			direct, ok := ref[key]
+			invalid = row.CheckReference(direct, ok, cfg.RefRatio)
+		}
+	}
+	p7 := telemetry.validity(cfg.CoreMax)
+	if lag.Count() > 0 && nsAt(lag, 99) > cfg.LagP99 {
+		p7 = "P7 schedule-lag"
+	}
+	if invalid == "" && p7 != "" {
+		if cfg.Test != "smoke" || refChecked {
+			invalid = p7
+		} else {
+			row.Notes = strings.TrimSpace(row.Notes + " " + p7)
+		}
+	}
+	if invalid != "" {
+		row.Valid = false
+		row.Notes = strings.TrimSpace(row.Notes + " " + invalid)
+	}
 	// Ramp-down starts after the window, so a missing close is recorded, not scored.
 	if n := st.rampTimeout.Load(); n > 0 {
 		row.Notes = strings.TrimSpace(fmt.Sprintf("%s rampdown-timeout %d", row.Notes, n))
@@ -616,11 +646,7 @@ func drain(r *hdr.Recorder) *hdr.Histogram {
 	return r.Window()
 }
 
-func judge(cfg Config, row results.SummaryRow, handP99, echoP99, lagP99 time.Duration, haveLag, refChecked, refOK, addrExhausted, emfile, haveHand, haveEcho bool) (pass, valid bool, notes string) {
-	// The generator ran out of descriptors, so the point says nothing about the proxy.
-	if emfile {
-		return true, false, "gen-emfile"
-	}
+func firstFailure(cfg Config, row results.SummaryRow, handP99, echoP99 time.Duration, haveHand, haveEcho bool) string {
 	fails := row.FailConnect + row.FailMethod + row.FailAuth + row.FailOther
 	for _, n := range row.FailReply {
 		fails += n
@@ -643,51 +669,35 @@ func judge(cfg Config, row results.SummaryRow, handP99, echoP99, lagP99 time.Dur
 	if row.Established > 0 && !haveEcho {
 		p6 = false
 	}
-	pass = p1 && row.PayloadMismatch == 0 && row.ClosedUnexpected == 0 && p5 && p6
-	cause := "unknown"
-	if addrExhausted {
-		cause = "ephemeral-ports"
-	}
 	switch {
 	case !p1:
-		notes = "P1 " + cause
+		return "P1"
 	case row.PayloadMismatch != 0:
-		notes = "P3 " + cause
+		return "P3"
 	case row.ClosedUnexpected != 0:
-		notes = "P4 " + cause
+		return "P4"
 	case !p5:
-		notes = "P5 " + cause
+		return "P5"
 	case !p6:
-		notes = "P6 " + cause
+		return "P6"
+	default:
+		return ""
 	}
-	valid = true
-	if haveLag && lagP99 > cfg.LagP99 {
-		valid = false
-		if notes == "" {
-			notes = "P7"
-		}
-	}
-	if refChecked && !refOK {
-		valid = false
-		if notes == "" {
-			notes = "no-reference"
-		}
-	}
-	return pass, valid, notes
 }
 
-func writeSecond(w *results.Writer, id string, rep int, proxied bool, point string, sec int, st *pointStats, m *metrics, cpu *hostinfo.CPUSampler) error {
+func writeSecond(ctx context.Context, now time.Time, w *results.Writer, id string, rep int, proxied bool, point string, sec int, st *pointStats, m *metrics, telemetry *pointTelemetry) error {
 	lat := m.latency.Rotate()
 	lag := m.lag.Rotate()
-	return w.Second(results.SeriesRow{
+	row := results.SeriesRow{
 		RunID: id, Point: point, Rep: rep, Proxied: proxied, TSec: sec,
 		Established: st.established.Load(),
 		Opens:       st.established.Load() + st.rejected.Load() + st.fails(),
 		Failures:    st.fails(),
 		BytesDown:   st.bytesDown.Load(), BytesUp: st.bytesUp.Load(),
 		LatencyP50: usAt(lat, 50), LatencyP99: usAt(lat, 99), LagP99: usAt(lag, 99),
-		GenCore: cpu.MaxBusyPct(), GenCoreOK: true,
-	})
+	}
+	telemetry.sample(ctx, now, &row)
+	return w.Second(row)
 }
 
 func usAt(h *hdr.Histogram, p float64) uint64 {
