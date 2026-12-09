@@ -176,7 +176,7 @@ The private table in `settings.c` is the single copy of S5MP §6:
 | `keep-sessions-on-delete` | bool | off | | `USER DEL` (0005) |
 | `dissectors` | bool | on | | entering `RELAY` (0003, D2) |
 
-`log-level` is the one push: `common/log` sits below `access/`, so it cannot pull, and `settings_set` calls `log_set_level` (0002) directly. The `no-auth` warning (ADR-0008) uses the flag `main` sets after binding.
+`log-level` is the one push: `common/log` sits below `access/`, so it cannot pull, and `settings_set` calls `log_set_level` (0002) directly. The `no-auth` warning (ADR-0008) is emitted when `no-auth` is activated on a non-loopback listener or when startup binds such a listener with `no-auth` already on. It uses the operational log at warning severity even when the configured level is `error`.
 
 ### `metrics.h`
 

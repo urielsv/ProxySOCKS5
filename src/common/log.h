@@ -26,6 +26,8 @@ bool log_enabled(enum log_level level);
 bool log_level_parse(const char *s, enum log_level *out);
 const char *log_level_name(enum log_level level);
 void log_emit(enum log_level level, const char *fmt, ...) LOG_PRINTF(2, 3);
+/* For warnings the specification requires at every configured log level. */
+void log_emit_required_warning(const char *fmt, ...) LOG_PRINTF(1, 2);
 
 /* The attached descriptor must already be non-blocking. */
 void log_attach(void (*notify)(void *ctx), void *ctx);

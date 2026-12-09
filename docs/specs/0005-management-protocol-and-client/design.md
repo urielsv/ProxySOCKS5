@@ -49,6 +49,7 @@ struct mgmt_line {
     char   data[S5MP_LINE_MAX];  /* bytes before LF, a trailing CR included until READY */
     size_t len;
     bool   discarding;           /* after TOO_LONG, until the next LF */
+    bool   ready;                /* preserve the completed slice until the next feed */
 };
 
 void mgmt_line_init(struct mgmt_line *l);
@@ -56,10 +57,10 @@ void mgmt_line_init(struct mgmt_line *l);
 enum mgmt_line_event mgmt_line_feed(struct mgmt_line *l, buffer *in);
 /* After READY: the content with one trailing CR removed. Valid until the next feed. */
 const char *mgmt_line_text(const struct mgmt_line *l, size_t *len);
-void mgmt_line_wipe(struct mgmt_line *l);   /* secret_wipe over data (c39) */
+void mgmt_line_wipe(struct mgmt_line *l);   /* clear the entire line buffer (c39) */
 ```
 
-At most 511 bytes are stored; a 512th byte that is not LF means the line cannot fit in 512 bytes with its LF (c12). `TOO_LONG` is returned once per oversized line, at detection, so the error is queued in order with replies to earlier lines (c17). The framer does not interpret CR or NUL inside a line; `mgmt_parse` rejects them (c13).
+At most 511 bytes are stored; a 512th byte that is not LF means the line cannot fit in 512 bytes with its LF (c12). `TOO_LONG` is returned once per oversized line, at detection, so the error is queued in order with replies to earlier lines (c17). The framer does not interpret CR or NUL inside a line; `mgmt_parse` rejects them (c13). The standalone framer overwrites its storage through volatile byte writes. T4 connects credential cleanup to `secret_wipe` when it wires the session (c39).
 
 ### `mgmt_parse`: grammar
 
@@ -78,17 +79,18 @@ struct mgmt_slice { const char *ptr; size_t len; };
 struct mgmt_command {
     enum mgmt_cmd_kind kind;
     bool               arity_ok;  /* false → SYNTAX, reported after the state check (c16) */
-    size_t             argc;
-    struct mgmt_slice  argv[3];   /* slices into the line buffer; the last may be rest-of-line */
+    size_t             argc;      /* total arguments, possibly larger than argv */
+    struct mgmt_slice  argv[3];   /* first three slices into the line buffer */
 };
 
 enum mgmt_parse_result { MGMT_PARSE_OK, MGMT_PARSE_UNKNOWN, MGMT_PARSE_SYNTAX };
 
 /* SYNTAX means the line itself is bad: empty, only spaces, NUL, or CR inside (c13). */
 enum mgmt_parse_result mgmt_parse(const char *line, size_t len, struct mgmt_command *out);
+bool mgmt_command_allowed_before_login(enum mgmt_cmd_kind kind);
 ```
 
-Keywords compare with an ASCII-only case fold, never `<ctype.h>` on a signed `char`. Tokens split on runs of spaces; a rest-of-line slice starts one byte after the space that ends the previous token and runs to the end of the line (c15).
+Keywords compare with an ASCII-only case fold, never `<ctype.h>` on a signed `char`. Tokens split on runs of spaces; a rest-of-line slice starts one byte after the space that ends the previous token and runs to the end of the line (c15). Setting names stay as slices for case-insensitive lookup through `settings_lookup` in T5. The standalone `METRICS` command retains its extra arguments for the arity check when the second token does not match `USERS`. The `USER` keyword requires a recognized subcommand. The executor treats the reserved `CREDS` command as unknown in D1.
 
 ### `mgmt_commands`: execution
 
