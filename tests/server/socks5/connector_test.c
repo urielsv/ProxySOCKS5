@@ -108,6 +108,12 @@ static int local_socket(struct sockaddr_in *address, bool listening) {
     return fd;
 }
 
+static void refused_address(struct sockaddr_in *address) {
+    int fd = local_socket(address, false);
+    /* A reserved port can time out on Darwin until the bound socket closes. */
+    ck_assert_int_eq(close(fd), 0);
+}
+
 static struct addrinfo *candidate(const char *address, uint16_t port) {
     const struct addrinfo hints = {.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV,
                                    .ai_socktype = SOCK_STREAM};
@@ -197,7 +203,7 @@ START_TEST(filtered_timeout_refused_and_open_candidates_are_sequential) {
     init(&f, true);
     struct sockaddr_in open, refused;
     int listener = local_socket(&open, true);
-    int quiet = local_socket(&refused, false);
+    refused_address(&refused);
     struct addrinfo *list = candidate("::ffff:0.0.0.0", 80);
     list->ai_next = candidate("127.0.0.1", ntohs(open.sin_port));
     list->ai_next->ai_next = candidate("127.0.0.1", ntohs(refused.sin_port));
@@ -225,7 +231,6 @@ START_TEST(filtered_timeout_refused_and_open_candidates_are_sequential) {
     connector_release(&f.connector);
     ck_assert_uint_eq(f.closes, 3);
     ck_assert_uint_eq(metric(&f, "fds_in_use"), 0);
-    ck_assert_int_eq(close(quiet), 0);
     ck_assert_int_eq(close(listener), 0);
     finish(&f);
 }
@@ -236,7 +241,7 @@ START_TEST(denial_and_refusal_release_without_leaking) {
     struct fixture f;
     init(&f, false);
     struct sockaddr_in refused;
-    int quiet = local_socket(&refused, false);
+    refused_address(&refused);
     connector_init_address(&f.connector, &f.env, (const struct sockaddr *)&refused,
                            sizeof(refused));
     ck_assert_int_eq(connector_start(&f.connector), CONNECTOR_FAILED);
@@ -253,7 +258,6 @@ START_TEST(denial_and_refusal_release_without_leaking) {
     ck_assert_uint_eq(f.connector.tally.attempts, 1);
     ck_assert_int_eq(connector_failure_reply(&f.connector.tally), SOCKS5_REPLY_CONNECTION_REFUSED);
     ck_assert_uint_eq(metric(&f, "fds_in_use"), 0);
-    ck_assert_int_eq(close(quiet), 0);
     finish(&f);
 }
 END_TEST
