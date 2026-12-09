@@ -1,6 +1,7 @@
 """A socks5d process for one conformance test or session."""
 
 import os
+import resource
 import shlex
 import signal
 import socket
@@ -69,6 +70,16 @@ def _loopback_ports() -> tuple[tuple[str, int], tuple[str, int]]:
         mgmt.close()
 
 
+def _nofile(limit: int | None):
+    if limit is None:
+        return None
+
+    def restrict() -> None:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))
+
+    return restrict
+
+
 def _signal_group(proc: subprocess.Popen, sig: int) -> None:
     try:
         os.killpg(proc.pid, sig)
@@ -84,8 +95,31 @@ class ProxyProcess:
         self.admin = ("admin", "password")
         self.socks = ("127.0.0.1", 0)
         self.mgmt = ("127.0.0.1", 0)
+        self.nofile: int | None = None
+        self.block_stdout = False
         self._proc: subprocess.Popen | None = None
         self._stderr_path: str | None = None
+        self._stdout_path: str | None = None
+        self._stdout_hold: int | None = None
+
+    @property
+    def pid(self) -> int:
+        if self._proc is None:
+            raise RuntimeError("proxy is not running")
+        return self._proc.pid
+
+    def access_log(self) -> str:
+        if self._stdout_path is None:
+            return ""
+        return Path(self._stdout_path).read_text(errors="replace")
+
+    def stderr(self) -> str:
+        return self._read_stderr()
+
+    def poll(self) -> int | None:
+        if self._proc is None:
+            return None
+        return self._proc.poll()
 
     def start(self, timeout: float) -> None:
         """Wait until both ports accept. One new pair of ports when the first bind is in use."""
@@ -105,6 +139,7 @@ class ProxyProcess:
                 stderr = self._read_stderr()
             finally:
                 self._discard_stderr()
+                self._discard_stdout()
             if attempt == 0 and _address_in_use(stderr):
                 continue
             raise RuntimeError("proxy did not become ready\n" + _tail(stderr))
@@ -114,6 +149,7 @@ class ProxyProcess:
         proc = self._proc
         if proc is None:
             self._discard_stderr()
+            self._discard_stdout()
             return
         self._proc = None
         stderr = ""
@@ -130,6 +166,7 @@ class ProxyProcess:
             stderr = self._read_stderr()
         finally:
             self._discard_stderr()
+            self._discard_stdout()
         problems = []
         if proc.returncode != 0:
             problems.append(f"exit status {proc.returncode}")
@@ -154,21 +191,25 @@ class ProxyProcess:
         ]
         fd, path = tempfile.mkstemp(prefix="socks5d-stderr-")
         self._stderr_path = path
+        stdout_fd = self._open_stdout()
         try:
             self._proc = subprocess.Popen(
                 command,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
+                stdout=stdout_fd,
                 stderr=fd,
                 start_new_session=True,
+                preexec_fn=_nofile(self.nofile),
             )
         except FileNotFoundError as error:
             missing = error.filename or binary
             raise RuntimeError(f"conformance tool not found: {missing}") from error
         finally:
             os.close(fd)
+            os.close(stdout_fd)
             if self._proc is None:
                 self._discard_stderr()
+                self._discard_stdout()
 
     def _await_ready(self, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
@@ -201,6 +242,31 @@ class ProxyProcess:
         except subprocess.TimeoutExpired:
             _signal_group(proc, signal.SIGKILL)
             proc.wait(5)
+
+    def _open_stdout(self) -> int:
+        if not self.block_stdout:
+            fd, path = tempfile.mkstemp(prefix="socks5d-stdout-")
+            self._stdout_path = path
+            return fd
+        read_end, write_end = os.pipe()
+        os.set_blocking(write_end, False)
+        blob = b"x" * 65536
+        while True:
+            try:
+                os.write(write_end, blob)
+            except BlockingIOError:
+                break
+        os.set_blocking(write_end, True)
+        self._stdout_hold = read_end
+        return write_end
+
+    def _discard_stdout(self) -> None:
+        if self._stdout_hold is not None:
+            os.close(self._stdout_hold)
+            self._stdout_hold = None
+        if self._stdout_path is not None:
+            Path(self._stdout_path).unlink(missing_ok=True)
+            self._stdout_path = None
 
     def _read_stderr(self) -> str:
         if self._stderr_path is None:

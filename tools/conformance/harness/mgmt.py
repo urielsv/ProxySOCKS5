@@ -38,6 +38,16 @@ class _Lines:
             raw = raw[:-1]
         return raw.decode("ascii", errors="replace")
 
+    def read_body(self) -> list[str]:
+        records = []
+        while (record := self.read_line()) != ".":
+            if record.startswith("."):
+                record = record[1:]
+            records.append(record)
+            if len(records) > 1000:
+                raise RuntimeError("management body exceeds 1000 lines")
+        return records
+
 
 def _one_line(text: str, label: str) -> None:
     if "\r" in text or "\n" in text:
@@ -64,3 +74,25 @@ def apply_settings(addr, admin: tuple[str, str], settings: dict[str, str]) -> No
         for name, value in settings.items():
             lines.command(f"SET {name} {value}")
         lines.command("QUIT")
+
+
+_BODY_COMMANDS = ("HELP", "METRICS", "USERS", "SETTINGS", "LOG", "CREDS")
+
+
+def run_commands(addr, admin: tuple[str, str], commands: list[str]) -> list[tuple[str, list[str]]]:
+    """LOGIN, run each command, QUIT. Return the status line and body of each command."""
+    user, password = admin
+    timeout = 5 * time_scale()
+    with socket.create_connection(addr, timeout) as sock:
+        lines = _Lines(sock, timeout)
+        greeting = lines.read_line()
+        if not greeting.startswith("+OK S5MP/1"):
+            raise RuntimeError(f"management greeting was {greeting!r}")
+        lines.command(f"LOGIN {user} {password}")
+        replies = []
+        for command in commands:
+            status = lines.command(command)
+            body = lines.read_body() if command.split(" ", 1)[0] in _BODY_COMMANDS else []
+            replies.append((status, body))
+        lines.command("QUIT")
+        return replies
