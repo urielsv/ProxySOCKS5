@@ -1,5 +1,6 @@
 #include "mgmt_commands.h"
 
+#include "common/cli.h"
 #include "common/log.h"
 #include "server/access/accesslog.h"
 #include "server/access/settings.h"
@@ -230,9 +231,9 @@ static void command_user_add(const struct mgmt_command *cmd, struct mgmt_ctx *ct
         mgmt_reply_error(out, MGMT_E_INVALID, NULL);
         return;
     }
-    enum users_result result =
-        users_add(ctx->users, (const uint8_t *)name.ptr, name.len, (const uint8_t *)pass.ptr,
-                  pass.len, role);
+
+    enum users_result result = users_add(ctx->users, (const uint8_t *)name.ptr, name.len,
+                                         (const uint8_t *)pass.ptr, pass.len, role);
     if (result != USERS_OK) {
         fail_users(out, result);
         return;
@@ -249,9 +250,8 @@ static void command_user_del(const struct mgmt_command *cmd, struct mgmt_peer *p
     bool keep =
         ctx->settings != NULL && settings_bool(ctx->settings, SETTING_KEEP_SESSIONS_ON_DELETE);
     size_t revoked = 0;
-    enum users_result result =
-        users_delete(ctx->users, (const uint8_t *)name.ptr, name.len, peer->user, peer->user_len,
-                     keep, &revoked);
+    enum users_result result = users_delete(ctx->users, (const uint8_t *)name.ptr, name.len,
+                                            peer->user, peer->user_len, keep, &revoked);
     if (result != USERS_OK) {
         fail_users(out, result);
         return;
@@ -320,6 +320,35 @@ static void login(const struct mgmt_command *cmd, struct mgmt_peer *peer, struct
     login_fail(peer, ctx, name, out);
 }
 
+static void log_reply(const struct mgmt_command *cmd, const struct mgmt_ctx *ctx,
+                      struct mgmt_reply *out) {
+    unsigned long count = 20;
+    if (cmd->argc != 0) {
+        struct mgmt_slice arg = cmd->argv[0];
+        char decimal[S5MP_LINE_MAX];
+        if (arg.len >= sizeof(decimal)) {
+            mgmt_reply_error(out, MGMT_E_INVALID, NULL);
+            return;
+        }
+        memcpy(decimal, arg.ptr, arg.len);
+        decimal[arg.len] = '\0';
+        if (cli_parse_uint(decimal, 1, S5MP_BODY_LINES_MAX, &count) != CLI_OK) {
+            mgmt_reply_error(out, MGMT_E_INVALID, NULL);
+            return;
+        }
+    }
+    if (ctx == NULL || ctx->accesslog == NULL) {
+        mgmt_reply_error(out, MGMT_E_INTERNAL, NULL);
+        return;
+    }
+    reply_ok(out, NULL);
+    out->body = MGMT_BODY_LOG;
+    out->cursor.log.end = accesslog_end(ctx->accesslog);
+    out->cursor.log.next = accesslog_first(ctx->accesslog, (size_t)count);
+    snprintf(out->text, sizeof(out->text), "%" PRIu64 " records",
+             out->cursor.log.end - out->cursor.log.next);
+}
+
 void mgmt_execute(const struct mgmt_command *cmd, struct mgmt_peer *peer, struct mgmt_ctx *ctx,
                   struct mgmt_reply *out) {
     if (out == NULL) {
@@ -358,6 +387,9 @@ void mgmt_execute(const struct mgmt_command *cmd, struct mgmt_peer *peer, struct
     case MGMT_CMD_LOGIN:
         login(cmd, peer, ctx, out);
         return;
+    case MGMT_CMD_LOG:
+        log_reply(cmd, ctx, out);
+        return;
     case MGMT_CMD_METRICS:
     case MGMT_CMD_METRICS_USERS:
         command_metrics(ctx, out);
@@ -391,8 +423,6 @@ void mgmt_execute(const struct mgmt_command *cmd, struct mgmt_peer *peer, struct
     case MGMT_CMD_SET:
         command_set(cmd, ctx, out);
         return;
-    case MGMT_CMD_LOG:
-        break;
     }
     mgmt_reply_error(out, MGMT_E_INTERNAL, NULL);
 }
@@ -449,15 +479,44 @@ static bool next_users(struct mgmt_reply *reply, const struct mgmt_ctx *ctx, cha
         wrote = snprintf(buf, cap, "%.*s %s %" PRIu32, (int)info.name_len, (const char *)info.name,
                          role != NULL ? role : "-", info.open_sessions);
     } else {
-        wrote = snprintf(buf, cap, "%.*s %" PRIu64 " %" PRIu64 " %" PRIu64, (int)info.name_len,
-                         (const char *)info.name, info.bytes_up, info.bytes_down,
-                         info.sessions_total);
+        wrote =
+            snprintf(buf, cap, "%.*s %" PRIu64 " %" PRIu64 " %" PRIu64, (int)info.name_len,
+                     (const char *)info.name, info.bytes_up, info.bytes_down, info.sessions_total);
     }
     if (!finish_line(cap, len, wrote)) {
         return false;
     }
     memcpy(reply->cursor.users.after, info.name, info.name_len);
     reply->cursor.users.after_len = info.name_len;
+    return true;
+}
+
+static bool log_next(struct mgmt_reply *reply, const struct accesslog *log, char *buf, size_t cap,
+                     size_t *len) {
+    uint64_t first = accesslog_first(log, SIZE_MAX);
+    if (reply->cursor.log.next < first) {
+        reply->cursor.log.next = first;
+    }
+    if (reply->cursor.log.next >= reply->cursor.log.end) {
+        return false;
+    }
+
+    const char *line;
+    size_t n;
+    if (!accesslog_get(log, reply->cursor.log.next, &line, &n)) {
+        return false;
+    }
+    /* The ring stores LF, while the reply writer adds CRLF. */
+    if (n > 0 && line[n - 1] == '\n') {
+        --n;
+    }
+    if (n >= cap) {
+        return false;
+    }
+    memcpy(buf, line, n);
+    buf[n] = '\0';
+    *len = n;
+    ++reply->cursor.log.next;
     return true;
 }
 
@@ -476,8 +535,10 @@ bool mgmt_reply_next(struct mgmt_reply *reply, const struct mgmt_ctx *ctx, char 
     case MGMT_BODY_METRICS_USERS:
     case MGMT_BODY_USERS:
         return next_users(reply, ctx, buf, cap, len);
-    case MGMT_BODY_NONE:
     case MGMT_BODY_LOG:
+        return ctx != NULL && ctx->accesslog != NULL &&
+               log_next(reply, ctx->accesslog, buf, cap, len);
+    case MGMT_BODY_NONE:
         return false;
     }
     return false;

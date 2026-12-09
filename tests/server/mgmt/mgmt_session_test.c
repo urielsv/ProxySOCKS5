@@ -1,3 +1,4 @@
+#include "server/access/accesslog.h"
 #include "server/access/metrics.h"
 #include "server/access/secret.h"
 #include "server/access/users.h"
@@ -14,6 +15,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -36,6 +38,7 @@ struct harness {
     fd_selector selector;
     struct mgmt_server *server;
     struct metrics *metrics;
+    struct accesslog *log;
     struct secret *secret;
     struct users *users;
     int client;
@@ -70,7 +73,8 @@ static int connect_loopback(uint16_t port, int rcvbuf) {
     return fd;
 }
 
-static struct harness start_at(unsigned max_sessions, int rcvbuf, unsigned delay_ms) {
+static struct harness start_at(unsigned max_sessions, int rcvbuf, unsigned delay_ms,
+                               unsigned idle_ms, bool provide_log) {
     const struct timespec origin = {0};
     struct harness harness = {0};
     uint16_t port = 0;
@@ -79,7 +83,7 @@ static struct harness start_at(unsigned max_sessions, int rcvbuf, unsigned delay
     struct mgmt_config cfg;
     mgmt_config_defaults(&cfg);
     cfg.max_sessions = max_sessions;
-    cfg.idle_timeout_ms = 60000;
+    cfg.idle_timeout_ms = idle_ms;
     cfg.close_timeout_ms = 5000;
     cfg.auth_delay_unit_ms = delay_ms;
     harness.selector = selector_new(16);
@@ -87,7 +91,15 @@ static struct harness start_at(unsigned max_sessions, int rcvbuf, unsigned delay
     harness.secret = calloc(1, sizeof(*harness.secret));
     ck_assert_ptr_nonnull(harness.secret);
     harness.users = users_new(8, harness.secret);
-    struct mgmt_deps deps = {.metrics = harness.metrics, .users = harness.users};
+    if (provide_log) {
+        harness.log = accesslog_new(S5MP_BODY_LINES_MAX, harness.metrics);
+        ck_assert_ptr_nonnull(harness.log);
+    }
+    struct mgmt_deps deps = {
+        .metrics = harness.metrics,
+        .users = harness.users,
+        .accesslog = harness.log,
+    };
     ck_assert_ptr_nonnull(harness.selector);
     ck_assert_ptr_nonnull(harness.metrics);
     ck_assert_ptr_nonnull(harness.users);
@@ -98,7 +110,7 @@ static struct harness start_at(unsigned max_sessions, int rcvbuf, unsigned delay
 }
 
 static struct harness start(unsigned max_sessions, int rcvbuf) {
-    return start_at(max_sessions, rcvbuf, 1000);
+    return start_at(max_sessions, rcvbuf, 1000, 60000, true);
 }
 
 static void stop(struct harness *harness) {
@@ -110,6 +122,7 @@ static void stop(struct harness *harness) {
     users_free(harness->users);
     secret_destroy(harness->secret);
     free(harness->secret);
+    accesslog_free(harness->log);
     metrics_free(harness->metrics);
 }
 
@@ -160,7 +173,7 @@ static size_t step_client(struct harness *harness, char *buf, size_t len, size_t
 }
 
 static size_t drive(struct harness *harness, char *buf, size_t cap, const char *until) {
-    size_t len = 0;
+    size_t len = strlen(buf);
     for (int i = 0; i < 40 && (until == NULL || strstr(buf, until) == NULL); i++) {
         /* An idle selector blocks until the 60s deadline. Stop once the session is gone. */
         if (until == NULL && metric(harness->metrics, "mgmt_sessions_current") == 0) {
@@ -370,9 +383,9 @@ START_TEST(a_slow_reader_receives_the_same_bytes_as_a_fast_one) {
     struct harness slow = start(2, 256);
     char slow_buf[2048] = {0};
     struct sink slow_sink = {.buf = slow_buf, .cap = sizeof slow_buf, .one_byte = true};
-    ck_assert_int_eq(selector_register(slow.selector, slow.client, &sink_handler, OP_READ,
-                                       &slow_sink, NULL),
-                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(
+        selector_register(slow.selector, slow.client, &sink_handler, OP_READ, &slow_sink, NULL),
+        SELECTOR_SUCCESS);
     ck_assert_int_eq(send(slow.client, burst, sizeof burst, 0), (ssize_t)sizeof burst);
     await_bodies(&slow, &slow_sink, bodies);
     ck_assert_int_eq(body_ends(slow_buf), bodies);
@@ -386,9 +399,9 @@ START_TEST(a_slow_reader_receives_the_same_bytes_as_a_fast_one) {
     struct harness fast = start(2, 0);
     char fast_buf[2048] = {0};
     struct sink fast_sink = {.buf = fast_buf, .cap = sizeof fast_buf, .one_byte = false};
-    ck_assert_int_eq(selector_register(fast.selector, fast.client, &sink_handler, OP_READ,
-                                       &fast_sink, NULL),
-                     SELECTOR_SUCCESS);
+    ck_assert_int_eq(
+        selector_register(fast.selector, fast.client, &sink_handler, OP_READ, &fast_sink, NULL),
+        SELECTOR_SUCCESS);
     ck_assert_int_eq(send(fast.client, burst, sizeof burst, 0), (ssize_t)sizeof burst);
     await_bodies(&fast, &fast_sink, bodies);
     ck_assert_uint_eq(slow_sink.len, fast_sink.len);
@@ -471,7 +484,7 @@ END_TEST
 
 /* NFR-006, NFR-014 */
 START_TEST(a_login_delay_does_not_hold_up_another_session) {
-    struct harness harness = start_at(4, 0, 400);
+    struct harness harness = start_at(4, 0, 400, 60000, true);
     add_admin(harness.users, "root", "secret");
     char buf[256] = {0};
     (void)drive(&harness, buf, sizeof buf, "ready\r\n");
@@ -514,7 +527,7 @@ END_TEST
 
 /* NFR-014 */
 START_TEST(the_third_failure_answers_and_closes) {
-    struct harness harness = start_at(2, 0, 80);
+    struct harness harness = start_at(2, 0, 80, 60000, true);
     add_admin(harness.users, "root", "secret");
     char buf[128] = {0};
     (void)drive(&harness, buf, sizeof buf, "ready\r\n");
@@ -577,6 +590,104 @@ START_TEST(deleting_the_logged_in_user_finishes_the_reply_then_revokes) {
 }
 END_TEST
 
+/* NFR-008, FR-012 */
+START_TEST(idle_timeout_sends_a_notice_then_releases_the_slot) {
+    struct harness harness = start_at(2, 0, 1000, 50, true);
+    char output[256] = {0};
+    (void)drive(&harness, output, sizeof(output), "-ERR STATE idle timeout\r\n");
+    ck_assert_str_eq(output, "+OK S5MP/1 1.0.0 ready\r\n-ERR STATE idle timeout\r\n");
+    ck_assert_int_eq(shutdown(harness.client, SHUT_WR), 0);
+    (void)drive(&harness, output, sizeof(output), NULL);
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 0);
+    ck_assert_uint_eq(metric(harness.metrics, "fds_in_use"), 1);
+    stop(&harness);
+}
+END_TEST
+
+/* NFR-010 */
+START_TEST(descriptor_exhaustion_pauses_accept_until_a_session_closes) {
+    struct harness harness = start(2, 0);
+    char output[256] = {0};
+    (void)drive(&harness, output, sizeof(output), "ready\r\n");
+    int waiting = connect_loopback(harness.port, 0);
+
+    struct rlimit saved;
+    ck_assert_int_eq(getrlimit(RLIMIT_NOFILE, &saved), 0);
+    struct rlimit lowered = saved;
+    if (lowered.rlim_cur > 64) {
+        lowered.rlim_cur = 64;
+    }
+    ck_assert_int_eq(setrlimit(RLIMIT_NOFILE, &lowered), 0);
+    int files[64];
+    size_t count = 0;
+    while (count < sizeof(files) / sizeof(files[0])) {
+        int fd = open("/dev/null", O_RDONLY);
+        if (fd < 0) {
+            ck_assert_int_eq(errno, EMFILE);
+            break;
+        }
+        files[count++] = fd;
+    }
+    ck_assert_uint_gt(count, 0);
+    ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
+
+    ck_assert_int_eq(close(files[--count]), 0);
+    selector_wake(harness.selector);
+    ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 1);
+    ck_assert_int_eq(recv(waiting, output, sizeof(output), 0), -1);
+    ck_assert(errno == EAGAIN || errno == EWOULDBLOCK);
+
+    ck_assert_int_eq(close(harness.client), 0);
+    harness.client = waiting;
+    memset(output, 0, sizeof(output));
+    (void)drive(&harness, output, sizeof(output), "ready\r\n");
+    ck_assert_str_eq(output, "+OK S5MP/1 1.0.0 ready\r\n");
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 1);
+
+    while (count > 0) {
+        ck_assert_int_eq(close(files[--count]), 0);
+    }
+    ck_assert_int_eq(setrlimit(RLIMIT_NOFILE, &saved), 0);
+    stop(&harness);
+}
+END_TEST
+
+/* FR-043, NFR-006, NFR-015 */
+START_TEST(a_stalled_log_reader_does_not_block_another_management_session) {
+    struct harness harness = start(4, 256);
+    add_admin(harness.users, "admin", "pw");
+    uint8_t name[USERS_NAME_MAX];
+    memset(name, 'a', sizeof(name));
+    struct access_record record = {
+        .username = name,
+        .username_len = sizeof(name),
+        .outcome = ACCESS_OUTCOME_AUTH_FAIL,
+    };
+    for (unsigned i = 0; i < S5MP_BODY_LINES_MAX; ++i) {
+        accesslog_append(harness.log, &record);
+    }
+    const char query[] = "LOGIN admin pw\r\nLOG 1000\r\n";
+    ck_assert_int_eq(send(harness.client, query, sizeof(query) - 1, 0), sizeof(query) - 1);
+    char header[4096] = {0};
+    (void)drive(&harness, header, sizeof(header), "+OK 1000 records\r\n");
+    ck_assert_ptr_nonnull(strstr(header, "+OK 1000 records\r\n"));
+
+    int other = connect_loopback(harness.port, 0);
+    char output[1024] = {0};
+    struct sink sink = {.buf = output, .cap = sizeof(output)};
+    ck_assert_int_eq(
+        selector_register(harness.selector, other, &sink_handler, OP_READ, &sink, NULL),
+        SELECTOR_SUCCESS);
+    ck_assert_int_eq(send(other, "HELP\r\n", 6, 0), 6);
+    await_bodies(&harness, &sink, 1);
+    ck_assert_ptr_nonnull(strstr(output, "\r\n.\r\n"));
+    ck_assert_int_eq(selector_unregister_fd(harness.selector, other), SELECTOR_SUCCESS);
+    ck_assert_int_eq(close(other), 0);
+    stop(&harness);
+}
+END_TEST
+
 /* FR-033, criterion 25 */
 START_TEST(demoting_the_logged_in_admin_closes_without_a_second_notice) {
     struct harness harness = start(2, 0);
@@ -609,6 +720,20 @@ START_TEST(demoting_the_logged_in_admin_closes_without_a_second_notice) {
 }
 END_TEST
 
+/* FR-043, FR-050: Inject the missing dependency at the session seam. */
+START_TEST(unavailable_log_sends_internal_without_a_body) {
+    struct harness harness = start_at(2, 0, 1000, 60000, false);
+    add_admin(harness.users, "admin", "pw");
+    const char commands[] = "LOGIN admin pw\r\nLOG\r\nQUIT\r\n";
+    ck_assert_int_eq(send(harness.client, commands, sizeof(commands) - 1, 0), sizeof(commands) - 1);
+    char output[256] = {0};
+    (void)drive(&harness, output, sizeof(output), "+OK bye\r\n");
+    ck_assert_str_eq(output, "+OK S5MP/1 1.0.0 ready\r\n+OK welcome admin\r\n"
+                             "-ERR INTERNAL\r\n+OK bye\r\n");
+    stop(&harness);
+}
+END_TEST
+
 Suite *test_suite(void) {
     Suite *suite = suite_create("mgmt_session");
     TCase *session = tcase_create("session");
@@ -625,7 +750,11 @@ Suite *test_suite(void) {
     tcase_add_test(session, a_login_delay_does_not_hold_up_another_session);
     tcase_add_test(session, the_third_failure_answers_and_closes);
     tcase_add_test(session, deleting_the_logged_in_user_finishes_the_reply_then_revokes);
+    tcase_add_test(session, idle_timeout_sends_a_notice_then_releases_the_slot);
+    tcase_add_test(session, descriptor_exhaustion_pauses_accept_until_a_session_closes);
+    tcase_add_test(session, a_stalled_log_reader_does_not_block_another_management_session);
     tcase_add_test(session, demoting_the_logged_in_admin_closes_without_a_second_notice);
+    tcase_add_test(session, unavailable_log_sends_internal_without_a_body);
     suite_add_tcase(suite, session);
     return suite;
 }

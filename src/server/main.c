@@ -16,6 +16,7 @@
 #include "core/logsink.h"
 #include "core/resolver.h"
 #include "listen.h"
+#include "mgmt/mgmt_session.h"
 #include "options.h"
 #include "socks5/dest.h"
 #include "socks5/server.h"
@@ -37,7 +38,8 @@ static bool loopback(const struct sockaddr_storage *addr) {
         return (ntohl(a->sin_addr.s_addr) >> 24) == 127;
     }
     const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)addr;
-    return IN6_IS_ADDR_LOOPBACK(&a->sin6_addr);
+    return IN6_IS_ADDR_LOOPBACK(&a->sin6_addr) ||
+           (IN6_IS_ADDR_V4MAPPED(&a->sin6_addr) && a->sin6_addr.s6_addr[12] == 127);
 }
 
 static bool wildcard(const struct sockaddr_storage *addr) {
@@ -51,7 +53,7 @@ static bool wildcard(const struct sockaddr_storage *addr) {
 
 static void close_listener(int fd) {
     if (close(fd) < 0) {
-        log_emit(LOG_LEVEL_WARN, "could not close SOCKS listener");
+        log_emit(LOG_LEVEL_WARN, "could not close listener");
     }
 }
 
@@ -89,6 +91,49 @@ static int bind_socks(const struct server_options *options, struct socks5_server
     return listeners->n == 0 ? -1 : 0;
 }
 
+static struct mgmt_server *bind_management(fd_selector selector,
+                                           const struct server_options *options,
+                                           const struct access *access,
+                                           struct dest_listeners *listeners) {
+    struct listen_addr addresses[2];
+    if (listen_socks_addrs(options->mgmt_addr, options->mgmt_port, addresses) != 1) {
+        log_emit(LOG_LEVEL_ERROR, "invalid management listener address");
+        return NULL;
+    }
+    const struct listen_addr *address = &addresses[0];
+    int fd;
+    int error = listen_open(address, &fd);
+    if (error != 0) {
+        log_emit(LOG_LEVEL_ERROR, "could not open management listener on port %u: %s",
+                 (unsigned)options->mgmt_port, strerror(error));
+        return NULL;
+    }
+
+    struct mgmt_config config;
+    mgmt_config_defaults(&config);
+    const struct mgmt_deps deps = {
+        .users = access->users,
+        .settings = access->settings,
+        .metrics = access->metrics,
+        .accesslog = access->log,
+    };
+    struct mgmt_server *server = mgmt_server_new(selector, fd, &config, &deps);
+    if (server == NULL) {
+        log_emit(LOG_LEVEL_ERROR, "could not register management listener");
+        close_listener(fd);
+        return NULL;
+    }
+    listeners->items[listeners->n++] = (struct dest_listener){
+        .addr = address->addr,
+        .len = address->len,
+        .wildcard = wildcard(&address->addr),
+    };
+    if (!loopback(&address->addr)) {
+        log_emit_required_warning("management protocol is plaintext on a non-loopback address");
+    }
+    return server;
+}
+
 static int run(const struct server_options *options, struct access *access) {
     rlim_t need = (rlim_t)settings_uint(access->settings, SETTING_MAX_CLIENTS) * 2 + 64;
     struct rlimit limit = {0};
@@ -107,6 +152,7 @@ static int run(const struct server_options *options, struct access *access) {
     int result = EXIT_FAILURE;
     struct resolver *resolver = NULL;
     struct socks5_server *server = NULL;
+    struct mgmt_server *management = NULL;
     struct dest_listeners listeners = {0};
     bool attached = false;
     struct sigaction action = {.sa_handler = stop};
@@ -146,6 +192,10 @@ static int run(const struct server_options *options, struct access *access) {
     if (bind_socks(options, server, &listeners, access->settings) < 0) {
         goto restore_signals;
     }
+    management = bind_management(selector, options, access, &listeners);
+    if (management == NULL) {
+        goto restore_signals;
+    }
     if (accesslog_attach(access->log, selector, STDOUT_FILENO) < 0) {
         log_emit(LOG_LEVEL_ERROR, "could not attach access log to stdout");
         goto restore_signals;
@@ -174,6 +224,7 @@ static int run(const struct server_options *options, struct access *access) {
 
 restore_signals:
     socks5_server_free(server);
+    mgmt_server_free(management);
     accesslog_detach(access->log);
     resolver_destroy(resolver);
     if (handles_term && sigaction(SIGTERM, &old_term, NULL) < 0) {
