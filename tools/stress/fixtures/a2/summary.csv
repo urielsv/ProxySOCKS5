@@ -1,0 +1,10 @@
+test,variant,workload,proxied,rep,sessions_target,sessions_scheduled,sessions_established,fail_connect,handshake_us_p99,echo_us_p99,valid,pass,notes
+A2,A-idle,hold,true,1,1000,1000,1000,0,890,420,true,true,
+A2,A-idle,hold,true,2,1000,1000,998,0,950,450,true,true,
+A2,A-idle,hold,true,3,1000,1000,999,0,910,430,true,true,
+A2,A-idle,hold,true,4,1000,1000,1,900,99999999,99999999,false,false,P7
+A2,A-idle,hold,true,1,1500,1500,1200,300,1050000,85000,true,false,P1 listen-backlog
+A2,A-active,hold,true,1,1000,1000,1000,0,1000,520,true,true,
+A2,A-active,hold,true,1,1500,1500,1350,150,1800000,110000,true,false,P5 event-loop
+A2,A-idle-confirm,hold,true,1,1000,1000,1000,0,900,425,true,true,
+A2,A-active-confirm,hold,true,1,1000,1000,1000,0,1000,520,true,true,

@@ -1,0 +1,5 @@
+# Python tooling for the report charts.
+matplotlib==3.10.6
+pytest==8.4.2
+# Keep Matplotlib 3.10's parser on the pre-deprecation release.
+pyparsing==3.2.5
