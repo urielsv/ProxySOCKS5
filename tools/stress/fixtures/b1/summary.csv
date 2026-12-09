@@ -1,0 +1,9 @@
+test,variant,workload,proxied,rep,sessions_target,goodput_bps,per_session_bps_p10,per_session_bps_p50,per_session_bps_p90,jain_index,valid,pass,notes
+B,bulk-down,bulk-down,true,1,1,104857600,104857600,104857600,104857600,1,true,true,
+B,bulk-down,bulk-down,false,1,1,167772160,,,,,true,true,
+B,bulk-down,bulk-down,true,1,10,83886080,0,8388608,9437184,0.99,true,true,
+B,bulk-down,bulk-down,false,1,10,157286400,,,,,true,true,
+B,bulk-up,bulk-up,true,1,1,94371840,94371840,94371840,94371840,1,true,true,
+B,bulk-up,bulk-up,false,1,1,157286400,,,,,true,true,
+B,bulk-up,bulk-up,true,1,10,73400320,6291456,7340032,8388608,0.98,true,true,
+B,bulk-up,bulk-up,false,1,10,146800640,,,,,true,true,
