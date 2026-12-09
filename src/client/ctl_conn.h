@@ -1,6 +1,8 @@
 #ifndef PROXYSOCKS5_CLIENT_CTL_CONN_H
 #define PROXYSOCKS5_CLIENT_CTL_CONN_H
 
+#include <signal.h>
+
 #include "client/ctl_args.h"
 #include "core/selector.h"
 
@@ -16,6 +18,8 @@ struct ctl_conn_params {
     struct ctl_args *args;
     unsigned step_timeout_ms;
     struct ctl_sink sink;
+    /* Set by the SIGINT handler. NULL outside watch mode (FR-054). */
+    volatile sig_atomic_t *stop;
 };
 
 /* Requires parsed args and a nonzero timeout. Wipes credentials and command and closes its socket.

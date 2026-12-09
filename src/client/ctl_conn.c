@@ -9,8 +9,8 @@
 #include "common/netutil.h"
 #include "common/secret.h"
 
-/* FR-053, FR-055, NFR-003, NFR-011, C-005. */
-enum conversation_step { CONNECTING, GREETING, LOGIN, COMMAND, QUIT };
+/* FR-053, FR-054, FR-055, NFR-003, NFR-011, C-005. */
+enum conversation_step { CONNECTING, GREETING, LOGIN, COMMAND, WAITING, QUIT };
 
 struct conversation {
     fd_selector selector;
@@ -65,6 +65,29 @@ static void queue_line(struct conversation *c, enum conversation_step step, cons
     }
 }
 
+static bool stopped(const struct conversation *c) {
+    return c->params->stop != NULL && *c->params->stop != 0;
+}
+
+static bool watching(const struct conversation *c) {
+    return c->params->args->watch_s != 0;
+}
+
+/* WAITING is OP_NOOP plus the -w deadline. The next tick sends METRICS again (FR-054). */
+static void enter_waiting(struct conversation *c) {
+    c->step = WAITING;
+    c->sending = false;
+    unsigned delay_ms = c->params->args->watch_s * 1000u;
+    if (!interest(c, OP_NOOP) ||
+        selector_set_timeout(c->selector, c->fd, delay_ms) != SELECTOR_SUCCESS) {
+        fail(c, "Cannot arm watch interval");
+    }
+}
+
+static void send_quit(struct conversation *c) {
+    queue_line(c, QUIT, "QUIT", 4);
+}
+
 static void next_step(struct conversation *c) {
     struct ctl_args *args = c->params->args;
     switch (c->step) {
@@ -85,31 +108,42 @@ static void next_step(struct conversation *c) {
         if (!c->reply.ok) {
             c->result = CTL_EXIT_ERR;
             c->done = true;
+        } else if (stopped(c)) {
+            send_quit(c);
+        } else if (watching(c)) {
+            queue_line(c, COMMAND, "METRICS", 7);
         } else {
             queue_line(c, COMMAND, args->line, args->line_len);
-            secret_wipe(args->line, sizeof(args->line));
-            args->line_len = 0;
         }
+        secret_wipe(args->line, sizeof(args->line));
+        args->line_len = 0;
         break;
     case COMMAND:
         c->result = c->reply.ok ? CTL_EXIT_OK : CTL_EXIT_ERR;
         if (c->command_quit) {
             c->done = true;
+        } else if (watching(c) && c->reply.ok && !stopped(c)) {
+            c->params->sink.out(c->params->sink.ctx, "", 0);
+            enter_waiting(c);
         } else {
-            queue_line(c, QUIT, "QUIT", 4);
+            if (watching(c) && c->reply.ok) {
+                c->params->sink.out(c->params->sink.ctx, "", 0);
+            }
+            send_quit(c);
         }
+        break;
+    case WAITING:
+    case CONNECTING:
+        fail(c, "Invalid management conversation");
         break;
     case QUIT:
         c->done = true;
-        break;
-    case CONNECTING:
-        fail(c, "Invalid management conversation");
         break;
     }
 }
 
 static void pump(struct conversation *c) {
-    while (!c->done && !c->sending) {
+    while (!c->done && !c->sending && c->step != WAITING) {
         const char *text;
         size_t len;
         enum ctl_reply_event event = ctl_reply_feed(&c->reply, &c->in, &text, &len);
@@ -222,7 +256,16 @@ static void on_write(struct selector_key *key) {
 }
 
 static void on_timeout(struct selector_key *key) {
-    fail(key->data, "Management step timed out");
+    struct conversation *c = key->data;
+    if (c->done || c->step != WAITING) {
+        fail(c, "Management step timed out");
+        return;
+    }
+    if (stopped(c)) {
+        send_quit(c);
+    } else {
+        queue_line(c, COMMAND, "METRICS", 7);
+    }
 }
 
 static void on_close(struct selector_key *key) {
@@ -255,7 +298,8 @@ enum ctl_exit ctl_conn_run(fd_selector s, const struct ctl_conn_params *p) {
                              .fd = -1,
                              .params = p,
                              .result = CTL_EXIT_CONN,
-                             .multiline = ctl_command_multiline(p->args->line, p->args->line_len),
+                             .multiline = p->args->watch_s != 0 ||
+                                         ctl_command_multiline(p->args->line, p->args->line_len),
                              .command_quit = is_quit(p->args->line, p->args->line_len)};
     bool registered = false;
     if (!buffer_init(&c.in, sizeof(c.in_raw), c.in_raw)) {
@@ -286,6 +330,10 @@ enum ctl_exit ctl_conn_run(fd_selector s, const struct ctl_conn_params *p) {
     while (!c.done) {
         if (selector_select(s) != SELECTOR_SUCCESS) {
             fail(&c, "Management selector failed");
+        }
+        /* A SIGINT wakes the selector. Finish nothing new: QUIT after the reply in progress. */
+        if (!c.done && c.step == WAITING && stopped(&c)) {
+            send_quit(&c);
         }
     }
 done:

@@ -1,6 +1,8 @@
 #include "ctl_args.h"
 
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -45,7 +47,7 @@ static int option_count(int argc, char *argv[]) {
             return i;
         }
         for (size_t j = 1; token[j] != '\0'; j++) {
-            if (strchr("LPu", token[j]) != NULL) {
+            if (strchr("LPuw", token[j]) != NULL) {
                 if (token[j + 1] == '\0' && i + 1 < argc) {
                     i++;
                 }
@@ -66,7 +68,7 @@ int ctl_args_parse(int argc, char *argv[], const char *(*env)(const char *), str
     int old_opterr = opterr;
     opterr = 0;
     int option;
-    while (error == NULL && (option = getopt(count, argv, ":hvL:P:u:")) != -1) {
+    while (error == NULL && (option = getopt(count, argv, ":hvL:P:u:w:")) != -1) {
         switch (option) {
         case 'h':
             args.action = CTL_HELP;
@@ -85,6 +87,17 @@ int ctl_args_parse(int argc, char *argv[], const char *(*env)(const char *), str
         case 'u':
             spec = optarg;
             break;
+        case 'w': {
+            char *end = NULL;
+            errno = 0;
+            unsigned long value = strtoul(optarg, &end, 10);
+            if (end == optarg || *end != '\0' || errno == ERANGE || value < 1 || value > 3600) {
+                error = "Watch interval must be between 1 and 3600 seconds";
+            } else {
+                args.watch_s = (unsigned)value;
+            }
+            break;
+        }
         default:
             error = "Unknown option or missing option argument";
             break;
@@ -95,14 +108,16 @@ int ctl_args_parse(int argc, char *argv[], const char *(*env)(const char *), str
         error = "Management address must be numeric IPv4 or IPv6";
     }
     if (error == NULL && args.action == CTL_RUN) {
-        if (!credentials(spec, env, &args.cred)) {
+        if (args.watch_s != 0 && optind != argc) {
+            error = "Watch mode does not take a command";
+        } else if (!credentials(spec, env, &args.cred)) {
             error = "Missing or invalid administrator credentials";
         } else if (args.cred.user_len + args.cred.pass_len + 7 > sizeof(args.line)) {
             error = "LOGIN line exceeds the request limit";
-        } else if (optind == argc) {
+        } else if (args.watch_s == 0 && optind == argc) {
             error = "A command is required";
         }
-        for (int i = optind; error == NULL && i < argc; i++) {
+        for (int i = optind; error == NULL && args.watch_s == 0 && i < argc; i++) {
             size_t len = strlen(argv[i]);
             size_t space = i == optind ? 0 : 1;
             if (strchr(argv[i], '\r') != NULL || strchr(argv[i], '\n') != NULL ||
@@ -116,7 +131,7 @@ int ctl_args_parse(int argc, char *argv[], const char *(*env)(const char *), str
             memcpy(args.line + args.line_len, argv[i], len);
             args.line_len += len;
         }
-        if (error == NULL && args.line_len == 0) {
+        if (error == NULL && args.watch_s == 0 && args.line_len == 0) {
             error = "A command is required";
         }
     }

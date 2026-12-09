@@ -13,6 +13,7 @@ struct ctl_args {
     struct sockaddr_storage addr;
     socklen_t addr_len;
     struct cli_credentials cred;
+    unsigned watch_s;
     char line[S5MP_LINE_MAX - 2];
     size_t line_len;
 };
