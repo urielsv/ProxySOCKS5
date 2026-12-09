@@ -119,6 +119,31 @@ START_TEST(combined_login_limit) {
 }
 END_TEST
 
+/* FR-054: -w is 1..3600 and cannot be combined with a command operand. */
+START_TEST(watch_range_and_command_conflict) {
+    char *interval[] = {"ctl", "-w", "3600", NULL};
+    struct ctl_args args;
+    char error[80];
+    ck_assert_int_eq(ctl_args_parse(3, interval, environment, &args, error, sizeof(error)), 0);
+    ck_assert_uint_eq(args.watch_s, 3600);
+    ck_assert_uint_eq(args.line_len, 0);
+    static const char *const rejected[] = {"0", "3601", "60s"};
+    for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
+        char *argv[] = {"ctl", "-w", (char *)rejected[i], NULL};
+        optind = 1;
+        memset(&args, 0xff, sizeof(args));
+        ck_assert_int_eq(ctl_args_parse(3, argv, environment, &args, error, sizeof(error)), -1);
+        ck_assert_uint_eq(args.cred.pass_len, 0);
+        ck_assert_ptr_null(strstr(error, "env:secret"));
+    }
+    char *conflict[] = {"ctl", "-w", "2", "USERS", NULL};
+    optind = 1;
+    ck_assert_int_eq(ctl_args_parse(4, conflict, missing, &args, error, sizeof(error)), -1);
+    ck_assert_uint_eq(args.cred.pass_len, 0);
+    ck_assert(strstr(error, "command") != NULL);
+}
+END_TEST
+
 static void reset_options(void) {
     optind = 1;
 }
@@ -132,6 +157,7 @@ Suite *test_suite(void) {
     tcase_add_test(args, limits_and_missing_credentials);
     tcase_add_test(args, combined_login_limit);
     tcase_add_loop_test(args, help_version_and_multiline_commands, 0, 2);
+    tcase_add_test(args, watch_range_and_command_conflict);
     suite_add_tcase(suite, args);
     return suite;
 }

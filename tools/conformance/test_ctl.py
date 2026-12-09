@@ -2,8 +2,11 @@
 
 import os
 from pathlib import Path
+import select
+import signal
 import socket
 import subprocess
+import time
 
 import pytest
 
@@ -31,6 +34,8 @@ def run_ctl(*args, credentials=None):
     (["-u", "admin:private", "-L", "localhost", "USERS"], 2, ""),
     (["-u", "admin:private", "-P", "0", "USERS"], 2, ""),
     (["-u", "admin:private", "USERS\r\nQUIT"], 2, ""),
+    (["-w", "0"], 2, ""),
+    (["-w", "2", "USERS"], 2, ""),
 ])
 def test_local_options(args, code, output):
     result = run_ctl(*args)
@@ -90,6 +95,43 @@ def test_refused_connection():
     assert result.returncode == 3
     assert result.stdout == "" and result.stderr
     assert "private" not in result.stderr
+
+
+# FR-054: one login, a metrics body each second, SIGINT then QUIT and exit 0.
+def test_watch_prints_three_blocks_then_quits():
+    with launch_proxy() as (_, _, address):
+        default = Path(__file__).resolve().parents[2] / "bin" / "socks5ctl"
+        process = subprocess.Popen(
+            [os.environ.get("SOCKS5CTL", str(default)), "-L", address[0], "-P", str(address[1]),
+             "-u", "admin:password", "-w", "1"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        chunks = []
+        try:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and b"".join(chunks).count(b"\n\n") < 3:
+                ready, _, _ = select.select([process.stdout], [], [], 0.2)
+                if not ready:
+                    assert process.poll() is None, process.stderr.read()
+                    continue
+                piece = os.read(process.stdout.fileno(), 4096)
+                if piece == b"":
+                    break
+                chunks.append(piece)
+            assert b"".join(chunks).count(b"\n\n") >= 3
+            process.send_signal(signal.SIGINT)
+            output, errors = process.communicate(timeout=5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+        text = b"".join(chunks) + output
+        assert process.returncode == 0, errors
+        assert errors == b""
+        assert b"password" not in text
+        blocks = [part for part in text.split(b"\n\n") if part]
+        assert len(blocks) == 3
+        assert all(b"sessions_total " in part for part in blocks)
 
 
 # NFR-003: downstream readers can consume each body line before the reply ends.

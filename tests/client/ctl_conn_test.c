@@ -4,6 +4,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -20,6 +21,9 @@ struct fake_server {
     char request[1024];
     char output[32768], error[4096];
     size_t output_len, error_len;
+    unsigned watch_s;
+    unsigned metrics;
+    volatile sig_atomic_t *stop;
 };
 
 static void fake_close(struct selector_key *key) {
@@ -82,6 +86,10 @@ static void fake_read(struct selector_key *key) {
     ck_assert_uint_eq(fake->received, strlen(expected));
     ck_assert_int_eq(memcmp(fake->request, expected, fake->received), 0);
     fake->received = 0;
+    if (fake->stop != NULL && expected != NULL && strcmp(expected, "METRICS\r\n") == 0 &&
+        ++fake->metrics == 3) {
+        *fake->stop = 1;
+    }
     ck_assert_int_eq(selector_set_interest_key(key, OP_WRITE), SELECTOR_SUCCESS);
 }
 
@@ -121,8 +129,10 @@ static void capture_err(void *ctx, const char *line, size_t len) {
 }
 
 static enum ctl_exit run_script(const struct exchange *script, const char *command,
+                                unsigned watch_s, volatile sig_atomic_t *stop,
                                 struct fake_server *fake) {
-    *fake = (struct fake_server){.script = script, .peer = -1};
+    *fake = (struct fake_server){
+        .script = script, .peer = -1, .watch_s = watch_s, .stop = stop};
     fake->selector = selector_new(8);
     ck_assert_ptr_nonnull(fake->selector);
     fake->baseline = selector_count(fake->selector);
@@ -143,9 +153,11 @@ static enum ctl_exit run_script(const struct exchange *script, const char *comma
     ck_assert_int_eq(cli_parse_credentials("alice:secret", &args.cred), CLI_OK);
     args.line_len = strlen(command);
     memcpy(args.line, command, args.line_len);
+    args.watch_s = fake->watch_s;
     struct ctl_conn_params params = {.args = &args,
                                      .step_timeout_ms = 300,
-                                     .sink = {.out = capture_out, .err = capture_err, .ctx = fake}};
+                                     .sink = {.out = capture_out, .err = capture_err, .ctx = fake},
+                                     .stop = fake->stop};
     enum ctl_exit result = ctl_conn_run(fake->selector, &params);
     ck_assert_uint_eq(args.cred.pass_len, 0);
     for (size_t i = 0; i < sizeof(args.cred.pass); i++) {
@@ -171,7 +183,7 @@ START_TEST(authenticate_command_and_quit) {
                                       {"QUIT\r\n", "+OK bye\r\n"},
                                       {NULL, NULL}};
     struct fake_server fake;
-    ck_assert_int_eq(run_script(script, "USERS", &fake), CTL_EXIT_OK);
+    ck_assert_int_eq(run_script(script, "USERS", 0, NULL, &fake), CTL_EXIT_OK);
     ck_assert_str_eq(fake.output, ".alice admin\nbob user\n");
     ck_assert_str_eq(fake.error, "");
     ck_assert_uint_eq(fake.step, 4);
@@ -186,7 +198,7 @@ START_TEST(server_error_and_quit_do_not_change_command_result) {
                                       {"QUIT\r\n", "garbage\r\n"},
                                       {NULL, NULL}};
     struct fake_server fake;
-    ck_assert_int_eq(run_script(script, "USERS", &fake), CTL_EXIT_ERR);
+    ck_assert_int_eq(run_script(script, "USERS", 0, NULL, &fake), CTL_EXIT_ERR);
     ck_assert_str_eq(fake.output, "");
     ck_assert_str_eq(fake.error, "DENIED example\n");
 }
@@ -199,7 +211,7 @@ START_TEST(login_error) {
         {"LOGIN alice secret\r\n", "-ERR AUTH invalid credentials\r\n"},
         {NULL, NULL}};
     struct fake_server fake;
-    ck_assert_int_eq(run_script(script, "USERS", &fake), CTL_EXIT_ERR);
+    ck_assert_int_eq(run_script(script, "USERS", 0, NULL, &fake), CTL_EXIT_ERR);
     ck_assert_str_eq(fake.error, "AUTH invalid credentials\n");
     ck_assert_str_eq(fake.output, "");
     ck_assert_uint_eq(fake.step, 2);
@@ -216,7 +228,7 @@ START_TEST(protocol_and_timeout_failures) {
                                          {NULL, NULL}};
     const struct exchange *scripts[] = {bad_version, silent, truncated};
     struct fake_server fake;
-    ck_assert_int_eq(run_script(scripts[_i], "USERS", &fake), CTL_EXIT_CONN);
+    ck_assert_int_eq(run_script(scripts[_i], "USERS", 0, NULL, &fake), CTL_EXIT_CONN);
     ck_assert_ptr_nonnull(strstr(fake.error, _i == 0   ? "greeting"
                                              : _i == 1 ? "timed out"
                                                        : "closed"));
@@ -237,7 +249,7 @@ START_TEST(single_line_and_explicit_quit) {
                                     {"qUiT\r\n", "+OK bye\r\n"},
                                     {NULL, NULL}};
     struct fake_server fake;
-    ck_assert_int_eq(run_script(_i ? quit : single, command, &fake), CTL_EXIT_OK);
+    ck_assert_int_eq(run_script(_i ? quit : single, command, 0, NULL, &fake), CTL_EXIT_OK);
     ck_assert_str_eq(fake.output, _i ? "bye\n" : "512\n");
     ck_assert_str_eq(fake.error, "");
     ck_assert_uint_eq(fake.step, 3);
@@ -257,9 +269,28 @@ START_TEST(stream_large_reply) {
                                       {"QUIT\r\n", "+OK bye\r\n"},
                                       {NULL, NULL}};
     struct fake_server fake;
-    ck_assert_int_eq(run_script(script, "METRICS", &fake), CTL_EXIT_OK);
+    ck_assert_int_eq(run_script(script, "METRICS", 0, NULL, &fake), CTL_EXIT_OK);
     ck_assert_uint_eq(fake.output_len, 300 * strlen("some-metric 1234567890\n"));
     ck_assert_str_eq(fake.error, "");
+}
+END_TEST
+
+/* FR-054: two watch ticks, then *stop, then QUIT without changing the success status. */
+START_TEST(watch_quits_after_two_ticks) {
+    const struct exchange script[] = {{NULL, "+OK S5MP/1 ready\r\n"},
+                                      {"LOGIN alice secret\r\n", "+OK\r\n"},
+                                      {"METRICS\r\n", "+OK\r\nsessions_total 1\r\n.\r\n"},
+                                      {"METRICS\r\n", "+OK\r\nsessions_total 2\r\n.\r\n"},
+                                      {"METRICS\r\n", "+OK\r\nsessions_total 3\r\n.\r\n"},
+                                      {"QUIT\r\n", "+OK bye\r\n"},
+                                      {NULL, NULL}};
+    volatile sig_atomic_t stop = 0;
+    struct fake_server fake;
+    ck_assert_int_eq(run_script(script, "", 1, &stop, &fake), CTL_EXIT_OK);
+    ck_assert_str_eq(fake.output, "sessions_total 1\n\nsessions_total 2\n\nsessions_total 3\n\n");
+    ck_assert_str_eq(fake.error, "");
+    ck_assert_uint_eq(fake.step, 6);
+    ck_assert_int_eq(stop, 1);
 }
 END_TEST
 
@@ -272,6 +303,8 @@ Suite *test_suite(void) {
     tcase_add_loop_test(wire, protocol_and_timeout_failures, 0, 3);
     tcase_add_loop_test(wire, single_line_and_explicit_quit, 0, 2);
     tcase_add_test(wire, stream_large_reply);
+    tcase_add_test(wire, watch_quits_after_two_ticks);
+    tcase_set_timeout(wire, 8);
     suite_add_tcase(suite, wire);
     return suite;
 }
