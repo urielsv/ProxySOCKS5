@@ -69,7 +69,7 @@ def proxy_with():
         try:
             proc.start(5 * time_scale())
             apply_settings(proc.mgmt, proc.admin, dict(settings))
-        except Exception:
+        except BaseException:
             proc.stop()
             raise
         running.append((key, proc))
@@ -80,7 +80,7 @@ def proxy_with():
     for _, proc in reversed(running):
         try:
             proc.stop()
-        except Exception as error:
+        except BaseException as error:
             errors.append(error)
     if errors:
         raise errors[0]
@@ -94,8 +94,8 @@ def proxy(proxy_with):
 @pytest.fixture
 def fresh_proxy():
     proc = ProxyProcess()
-    proc.start(5 * time_scale())
     try:
+        proc.start(5 * time_scale())
         yield proc
     finally:
         proc.stop()

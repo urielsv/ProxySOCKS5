@@ -245,6 +245,38 @@ def test_proxy_stop_rejects_a_sanitizer_report(tmp_path, monkeypatch):
         proxy.stop()
 
 
+def _exit_on_signal(message: str) -> str:
+    return (
+        "import signal, socket, sys, time\n"
+        + _LISTEN
+        + "def stop(*_args):\n"
+        + f"    sys.stderr.write({message!r})\n"
+        + "    raise SystemExit(0)\n"
+        + "signal.signal(signal.SIGTERM, stop)\n"
+        + "while True:\n"
+        + "    time.sleep(30)\n"
+    )
+
+
+# NFR-016
+def test_proxy_stop_rejects_a_valgrind_summary(tmp_path, monkeypatch):
+    source = _exit_on_signal("==42== ERROR SUMMARY: 1 errors from 1 contexts\n")
+    _use_binary(monkeypatch, _executable(tmp_path, "valgrind.py", source))
+    proxy = ProxyProcess()
+    proxy.start(1)
+    with pytest.raises(RuntimeError, match="ERROR SUMMARY: 1"):
+        proxy.stop()
+
+
+# NFR-016
+def test_proxy_stop_accepts_a_clean_valgrind_summary(tmp_path, monkeypatch):
+    source = _exit_on_signal("==42== ERROR SUMMARY: 0 errors from 0 contexts\n")
+    _use_binary(monkeypatch, _executable(tmp_path, "clean.py", source))
+    proxy = ProxyProcess()
+    proxy.start(1)
+    proxy.stop()
+
+
 # FR-012
 def test_proxy_stop_kills_a_process_that_ignores_sigterm(tmp_path, monkeypatch):
     source = (

@@ -46,9 +46,14 @@ def _sanitizer_report(stderr: str) -> str | None:
     for marker in _SANITIZER_MARKERS:
         if marker in stderr:
             return marker
+    # Valgrind prefixes the line with "==<pid>==". A zero count is a clean run.
     for line in stderr.splitlines():
-        if line.startswith("ERROR SUMMARY:") and not line.startswith("ERROR SUMMARY: 0"):
-            return line
+        index = line.find("ERROR SUMMARY:")
+        if index < 0:
+            continue
+        count = line[index + len("ERROR SUMMARY:") :].lstrip()
+        if not count.startswith("0"):
+            return line.strip()
     return None
 
 
@@ -86,19 +91,20 @@ class ProxyProcess:
         """Wait until both ports accept. One new pair of ports when the first bind is in use."""
         if self._proc is not None:
             raise RuntimeError("proxy is already running")
-        failure: RuntimeError | None = None
         for attempt in range(2):
             self._launch()
-            if self._await_ready(timeout):
+            ready = False
+            try:
+                ready = self._await_ready(timeout)
+                stderr = "" if ready else self._read_stderr()
+            finally:
+                if not ready:
+                    self._reap()
+            if ready:
                 return
-            stderr = self._read_stderr()
-            self._reap()
-            failure = RuntimeError("proxy did not become ready\n" + _tail(stderr))
             if attempt == 0 and _address_in_use(stderr):
                 continue
-            raise failure
-        if failure is not None:
-            raise failure
+            raise RuntimeError("proxy did not become ready\n" + _tail(stderr))
 
     def stop(self) -> None:
         """SIGTERM the process group. Fail unless it exits 0 within 10 s with a clean stderr."""
@@ -107,18 +113,20 @@ class ProxyProcess:
             self._discard_stderr()
             return
         self._proc = None
-        if proc.poll() is None:
-            _signal_group(proc, signal.SIGTERM)
-            try:
-                proc.wait(SIGTERM_GRACE_S)
-            except subprocess.TimeoutExpired:
-                _signal_group(proc, signal.SIGKILL)
-                proc.wait(5)
-                stderr = self._read_stderr()
-                self._discard_stderr()
-                raise RuntimeError("proxy ignored SIGTERM for 10s\n" + _tail(stderr))
-        stderr = self._read_stderr()
-        self._discard_stderr()
+        stderr = ""
+        try:
+            if proc.poll() is None:
+                _signal_group(proc, signal.SIGTERM)
+                try:
+                    proc.wait(SIGTERM_GRACE_S)
+                except subprocess.TimeoutExpired:
+                    _signal_group(proc, signal.SIGKILL)
+                    proc.wait(5)
+                    stderr = self._read_stderr()
+                    raise RuntimeError("proxy ignored SIGTERM for 10s\n" + _tail(stderr))
+            stderr = self._read_stderr()
+        finally:
+            self._discard_stderr()
         problems = []
         if proc.returncode != 0:
             problems.append(f"exit status {proc.returncode}")
@@ -152,12 +160,12 @@ class ProxyProcess:
                 start_new_session=True,
             )
         except FileNotFoundError as error:
-            self._proc = None
-            self._discard_stderr()
             missing = error.filename or binary
             raise RuntimeError(f"conformance tool not found: {missing}") from error
         finally:
             os.close(fd)
+            if self._proc is None:
+                self._discard_stderr()
 
     def _await_ready(self, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
@@ -182,14 +190,16 @@ class ProxyProcess:
     def _reap(self) -> None:
         proc = self._proc
         self._proc = None
-        if proc is not None and proc.poll() is None:
-            _signal_group(proc, signal.SIGTERM)
-            try:
-                proc.wait(1)
-            except subprocess.TimeoutExpired:
-                _signal_group(proc, signal.SIGKILL)
-                proc.wait(5)
-        self._discard_stderr()
+        try:
+            if proc is not None and proc.poll() is None:
+                _signal_group(proc, signal.SIGTERM)
+                try:
+                    proc.wait(1)
+                except subprocess.TimeoutExpired:
+                    _signal_group(proc, signal.SIGKILL)
+                    proc.wait(5)
+        finally:
+            self._discard_stderr()
 
     def _read_stderr(self) -> str:
         if self._stderr_path is None:
