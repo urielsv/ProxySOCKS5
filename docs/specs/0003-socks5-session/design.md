@@ -88,7 +88,7 @@ void            auth_parser_wipe(struct auth_parser *p);      /* secret_wipe (00
 bool            auth_marshal(buffer *out, uint8_t status);    /* writes 01 <status> */
 ```
 
-`VER ≠ 0x01` → `AUTH_ERROR`. `ULEN = 0` jumps to `AUTH_PLEN`; `PLEN = 0` ends in `AUTH_DONE`. Empty fields are therefore well framed and fail at the store (criterion 7). The fields live in the parser, not in the I/O buffer, so a 513-byte message passes through a 512-byte buffer (edge case "513-byte sub-negotiation").
+`VER ≠ 0x01` → `AUTH_ERROR`. `ULEN = 0` jumps to `AUTH_PLEN`; `PLEN = 0` ends in `AUTH_DONE`. Empty fields are therefore well framed and fail at the store (criterion 7). The fields live in the parser, not in the I/O buffer, so a 513-byte message passes through a 512-byte buffer (edge case "513-byte sub-negotiation"). `auth_consume` erases each consumed password byte in the I/O buffer. `auth_parser_wipe` erases the parser copy and terminates an incomplete frame.
 
 ### `socks5/request.h`
 
