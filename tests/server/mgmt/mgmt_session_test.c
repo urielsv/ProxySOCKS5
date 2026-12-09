@@ -620,14 +620,17 @@ START_TEST(descriptor_exhaustion_pauses_accept_until_a_session_closes) {
     ck_assert_int_eq(setrlimit(RLIMIT_NOFILE, &lowered), 0);
     int files[64];
     size_t count = 0;
+    bool exhausted = false;
     while (count < sizeof(files) / sizeof(files[0])) {
         int fd = open("/dev/null", O_RDONLY);
         if (fd < 0) {
             ck_assert_int_eq(errno, EMFILE);
+            exhausted = true;
             break;
         }
         files[count++] = fd;
     }
+    ck_assert(exhausted);
     ck_assert_uint_gt(count, 0);
     ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
 
