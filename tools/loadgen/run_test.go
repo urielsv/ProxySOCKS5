@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -366,7 +367,7 @@ func listenEcho(t *testing.T, payload int) net.Listener {
 func holdArgs(dir, addr string, direct bool, extra []string) []string {
 	args := []string{"run", "-mode", "hold", "-dest", addr, "-out", dir,
 		"-payload", "64", "-reps", "1", "-seed", "1",
-		"-handshake-p99", "1s", "-echo-p99", "100ms", "-lag-p99", "1h", "-test", "A1"}
+		"-handshake-p99", "1s", "-echo-p99", "100ms", "-lag-p99", "1h", "-test", "smoke"}
 	if direct {
 		args = append(args, "-direct")
 	} else {
@@ -463,5 +464,83 @@ func assertNoSecret(t *testing.T, dir, stdout, stderr string) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Spec 0006 criterion 23 (NFR-025).
+func TestHoldInvalidWhenMockCPUIsSaturated(t *testing.T) {
+	echo := listenEcho(t, 64)
+	stats := listenFake(t, func(c net.Conn) {
+		defer c.Close()
+		io.WriteString(c, "core_max_pct 95.00\n")
+	})
+	dir := t.TempDir()
+	_, stderr, code := runHold(t, dir, echo.Addr().String(), true, []string{
+		"-target", "1", "-open-rate", "10", "-step-hold", "120ms", "-interval", "20ms",
+		"-mock-stats", stats.Addr().String(), "-test", "A1",
+	})
+	row := lastSummary(t, dir)
+	if code != 2 || row["valid"] != "false" || !strings.Contains(row["notes"], "P7") {
+		t.Fatalf("code %d, stderr %q, row %v", code, stderr, row)
+	}
+}
+
+// Spec 0006 criterion 23 (NFR-025).
+func TestHoldInvalidWhenMockStatsCannotBeRead(t *testing.T) {
+	echo := listenEcho(t, 64)
+	stats := listenFake(t, func(c net.Conn) {
+		c.Close()
+	})
+	dir := t.TempDir()
+	_, stderr, code := runHold(t, dir, echo.Addr().String(), true, []string{
+		"-target", "1", "-open-rate", "10", "-step-hold", "120ms", "-interval", "20ms",
+		"-mock-stats", stats.Addr().String(), "-test", "A1",
+	})
+	row := lastSummary(t, dir)
+	if code != 2 || row["pass"] != "true" || row["valid"] != "false" || row["notes"] != "mock-stats" {
+		t.Fatalf("code %d, stderr %q, row %v", code, stderr, row)
+	}
+}
+
+// Spec 0006 criteria 23 and 30 (NFR-004, NFR-010, NFR-025).
+func TestHoldMatchesValidDirectReferenceAndRecordsTelemetry(t *testing.T) {
+	echo := listenEcho(t, 64)
+	proxy := listenSOCKS(t, socksOpt{user: "alice", pass: "s3cret-value", payload: 64})
+	stats := listenFake(t, func(c net.Conn) {
+		defer c.Close()
+		io.WriteString(c, "core_max_pct 17.00\n")
+	})
+	extra := []string{
+		"-target", "1", "-open-rate", "10", "-step-hold", "120ms", "-interval", "20ms",
+		"-mock-stats", stats.Addr().String(), "-core-max", "100", "-test", "A1",
+	}
+	directDir := t.TempDir()
+	if _, stderr, code := runHold(t, directDir, echo.Addr().String(), true, extra); code != 0 {
+		t.Fatalf("direct status %d: %s, row %v", code, stderr, lastSummary(t, directDir))
+	}
+	dir := t.TempDir()
+	extra = append(extra, "-reference", filepath.Join(directDir, "summary.csv"), "-proxy-pid", strconv.Itoa(os.Getpid()))
+	if _, stderr, code := runHold(t, dir, proxy.Addr().String(), false, extra); code != 0 {
+		t.Fatalf("proxied status %d: %s, row %v", code, stderr, lastSummary(t, dir))
+	}
+	f, err := os.Open(filepath.Join(dir, "timeseries.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rows, err := csv.NewReader(f).ReadAll()
+	if err != nil || len(rows) < 2 {
+		t.Fatalf("timeseries: %v, %v", rows, err)
+	}
+	col, sample := index(rows[0]), rows[len(rows)-1]
+	if sample[col["mock_core_max_pct"]] != "17.00" {
+		t.Fatalf("mock sample: %v", sample)
+	}
+	if runtime.GOOS == "linux" {
+		for _, name := range []string{"proxy_fds", "proxy_cpu_pct", "proxy_rss_bytes", "listen_overflows", "timewait_sockets"} {
+			if sample[col[name]] == "" {
+				t.Errorf("missing telemetry column %q", name)
+			}
+		}
 	}
 }

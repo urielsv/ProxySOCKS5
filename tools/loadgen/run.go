@@ -5,7 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +34,8 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	reps := fs.Int("reps", 1, "repetitions of the ramp")
 	rest := fs.Duration("rest", 5*time.Second, "pause between repetitions")
 	seed := fs.Int64("seed", 1, "phase seed")
+	proxyPID := fs.Int("proxy-pid", 0, "proxy process ID for telemetry")
+	mockStats := fs.String("mock-stats", "", "mock stats addresses, comma-separated")
 	reference := fs.String("reference", "", "summary.csv of the direct pass")
 	target := fs.Int("target", 0, "sessions in the last planned step")
 	step := fs.Int("step", 0, "session step; defaults to target")
@@ -44,8 +49,8 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	handshake := fs.Duration("handshake-p99", time.Second, "P5 threshold")
 	echo := fs.Duration("echo-p99", 100*time.Millisecond, "P6 threshold")
 	lag := fs.Duration("lag-p99", 10*time.Millisecond, "schedule-lag validity threshold")
-	coreMax := fs.Float64("core-max", 80, "generator CPU ceiling, recorded for the validity check")
-	refRatio := fs.Float64("ref-ratio", 1.5, "reference ratio, recorded for the validity check")
+	coreMax := fs.Float64("core-max", 80, "generator and mock CPU ceiling")
+	refRatio := fs.Float64("ref-ratio", 1.5, "minimum direct-to-proxied bulk goodput ratio")
 	if err := fs.Parse(args); err != nil {
 		return 3
 	}
@@ -57,6 +62,27 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	default:
 		fmt.Fprintf(stderr, "unknown mode %q\n%s\n", *mode, usage)
 		return 3
+	}
+	if *proxyPID < 0 || (*direct && *proxyPID != 0) || !(*coreMax > 0 && *coreMax <= 100) || !(*refRatio >= 1 && !math.IsInf(*refRatio, 0)) || *lag <= 0 {
+		fmt.Fprintln(stderr, "invalid proxy PID or validity threshold")
+		return 3
+	}
+	var statsAddrs []string
+	if *mockStats != "" {
+		for _, addr := range strings.Split(*mockStats, ",") {
+			addr = strings.TrimSpace(addr)
+			host, port, err := net.SplitHostPort(addr)
+			n, portErr := strconv.ParseUint(port, 10, 16)
+			if err != nil || host == "" || portErr != nil || n == 0 {
+				fmt.Fprintln(stderr, "-mock-stats requires HOST:PORT addresses")
+				return 3
+			}
+			if slices.Contains(statsAddrs, addr) {
+				fmt.Fprintln(stderr, "-mock-stats contains a duplicate address")
+				return 3
+			}
+			statsAddrs = append(statsAddrs, addr)
+		}
 	}
 	if *direct == (*proxy != "") {
 		fmt.Fprintln(stderr, "run needs exactly one of -proxy and -direct")
@@ -96,7 +122,7 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		proxyAddr = *proxy
 	}
 	code, msg := hold.Run(ctx, hold.Config{
-		Proxy: proxyAddr, Dests: dests, Srcs: srcs, User: user, Pass: pass,
+		Proxy: proxyAddr, ProxyPID: *proxyPID, MockStats: statsAddrs, Dests: dests, Srcs: srcs, User: user, Pass: pass,
 		Target: *target, Step: *step, OpenRate: *openRate, StepHold: *stepHold,
 		Duration: dur, Continue: *cont, ExpectCap: capPtr, Payload: *payloadN,
 		Interval: *interval, Reps: *reps, Rest: *rest, Seed: *seed,
