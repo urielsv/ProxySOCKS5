@@ -136,6 +136,27 @@ static int body_ends(const char *buf) {
     return count;
 }
 
+/* A reply already in the client socket must be read before select, or the idle deadline blocks. */
+static size_t step_client(struct harness *harness, char *buf, size_t len, size_t cap) {
+    if (harness->client >= 0) {
+        struct pollfd ready = {.fd = harness->client, .events = POLLIN};
+        if (poll(&ready, 1, 20) > 0 && (ready.revents & POLLIN) != 0) {
+            size_t before = len;
+            len = pull(harness->client, buf, len, cap - 1);
+            buf[len] = '\0';
+            if (len > before) {
+                return len;
+            }
+        }
+    }
+    ck_assert_int_eq(selector_select(harness->selector), SELECTOR_SUCCESS);
+    if (harness->client >= 0) {
+        len = pull(harness->client, buf, len, cap - 1);
+        buf[len] = '\0';
+    }
+    return len;
+}
+
 static size_t drive(struct harness *harness, char *buf, size_t cap, const char *until) {
     size_t len = 0;
     for (int i = 0; i < 40 && (until == NULL || strstr(buf, until) == NULL); i++) {
@@ -464,20 +485,16 @@ START_TEST(a_login_delay_does_not_hold_up_another_session) {
 
     bool help_done = false;
     size_t len = 0;
-    for (int i = 0; i < 40 && !help_done; i++) {
-        ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
-        len = pull(harness.client, buf, len, sizeof buf - 1);
-        buf[len] = '\0';
+    for (int i = 0; i < 80 && !help_done; i++) {
+        len = step_client(&harness, buf, len, sizeof buf);
         help_done = body_ends(other_buf) >= 1;
     }
     ck_assert(help_done);
     ck_assert_ptr_nonnull(strstr(other_buf, "\r\nHELP\r\n"));
     ck_assert_ptr_eq(strstr(buf, "-ERR AUTH"), NULL);
 
-    for (int i = 0; i < 40 && strstr(buf, "-ERR AUTH") == NULL; i++) {
-        ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
-        len = pull(harness.client, buf, len, sizeof buf - 1);
-        buf[len] = '\0';
+    for (int i = 0; i < 80 && strstr(buf, "-ERR AUTH") == NULL; i++) {
+        len = step_client(&harness, buf, len, sizeof buf);
     }
     ck_assert_ptr_nonnull(strstr(buf, "-ERR AUTH\r\n"));
     ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 2);

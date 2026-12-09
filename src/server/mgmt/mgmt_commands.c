@@ -83,8 +83,12 @@ static void login_fail(struct mgmt_peer *peer, struct mgmt_ctx *ctx, struct mgmt
     }
     bool named = name.ptr != NULL && users_valid_name((const uint8_t *)name.ptr, name.len);
     if (ctx != NULL) {
+        time_t started = time(NULL);
+        if (started < 0) {
+            started = 0;
+        }
         struct access_record record = {
-            .started = time(NULL),
+            .started = started,
             .username = named ? (const uint8_t *)name.ptr : NULL,
             .username_len = named ? name.len : 0,
             .client = (const struct sockaddr *)&peer->addr,
