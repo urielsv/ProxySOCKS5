@@ -98,6 +98,18 @@ static bool lookup_is_entered(void) {
     return entered;
 }
 
+static void tick(struct fixture *f);
+
+/* A tight select returns before the worker runs. Yield until the lookup is in the stub. */
+static void drive_until_lookup(struct fixture *f) {
+    for (int i = 0; i < 50 && !lookup_is_entered(); i++) {
+        struct pollfd ready = {.fd = f->peer, .events = POLLIN};
+        (void)poll(&ready, 1, 20);
+        tick(f);
+    }
+    ck_assert(lookup_is_entered());
+}
+
 static void wait_lookup(void) {
     struct timespec deadline;
     ck_assert_int_eq(clock_gettime(CLOCK_REALTIME, &deadline), 0);
@@ -589,10 +601,7 @@ START_TEST(resolve_timeout_cancels_and_answers_host_unreachable) {
     setup_with_resolver(&f, 1, 4);
     ck_assert_int_eq(settings_set(f.access.settings, SETTING_RESOLVE_TIMEOUT, "1", 1), SETTINGS_OK);
     send_domain(f.peer, "slow.example", 80, NULL);
-    for (int i = 0; i < 20 && !lookup_is_entered(); i++) {
-        tick(&f);
-    }
-    ck_assert(lookup_is_entered());
+    drive_until_lookup(&f);
     ck_assert_int_eq(selector_select(f.selector), SELECTOR_SUCCESS);
     read_status(&f, 4);
     ck_assert_uint_eq(metric_of(&f, "resolve_failures"), 1);
@@ -606,10 +615,7 @@ START_TEST(close_while_resolving_cancels_the_job) {
     reset_lookup(true, EAI_NONAME);
     setup_with_resolver(&f, 1, 4);
     send_domain(f.peer, "slow.example", 80, NULL);
-    for (int i = 0; i < 20 && !lookup_is_entered(); i++) {
-        tick(&f);
-    }
-    ck_assert(lookup_is_entered());
+    drive_until_lookup(&f);
     ck_assert_uint_eq(socks5_server_sessions(f.server), 1);
     socks5_server_close(f.server);
     ck_assert_uint_eq(socks5_server_sessions(f.server), 0);
@@ -703,10 +709,7 @@ START_TEST(revoke_each_state) {
     reset_lookup(true, EAI_NONAME);
     setup_with_resolver(&resolving, 1, 4);
     send_domain(resolving.peer, "slow.example", 80, NULL);
-    for (int i = 0; i < 20 && !lookup_is_entered(); i++) {
-        tick(&resolving);
-    }
-    ck_assert(lookup_is_entered());
+    drive_until_lookup(&resolving);
     revoke_user(&resolving);
     ck_assert_ptr_nonnull(strstr(last_record(&resolving), " slow.example:80 "));
     ck_assert_ptr_nonnull(strstr(last_record(&resolving), " - "));
@@ -731,10 +734,7 @@ START_TEST(reset_before_the_reply_still_records_the_request) {
     reset_lookup(true, EAI_NONAME);
     setup_with_resolver(&f, 1, 4);
     send_domain(f.peer, "example.com", 80, NULL);
-    for (int i = 0; i < 20 && !lookup_is_entered(); i++) {
-        tick(&f);
-    }
-    ck_assert(lookup_is_entered());
+    drive_until_lookup(&f);
     ck_assert_int_eq(close(f.peer), 0);
     f.peer = -1;
     release_lookup();
