@@ -17,7 +17,8 @@ HELLO_READ ──► HELLO_WRITE ──► AUTH_READ ──► AUTH_WRITE ──
 
 | State | Interest | Deadline |
 |---|---|---|
-| `HELLO_*`, `AUTH_*`, `REQUEST_READ`, `REPLY_WRITE` | client read or write | handshake: 10 s from accept |
+| `HELLO_*`, `AUTH_*`, `REQUEST_READ` | client read or write | handshake: 10 s from accept |
+| `REPLY_WRITE` | client write | fresh handshake timeout from successful connect |
 | `RESOLVING` | none (waits for the resolver completion) | name resolution: 5 s |
 | `CONNECTING` | destination write | connection attempt: 5 s each |
 | `RELAY` | read on each side while the other side's buffer has room; write while its own has data | relay idle: 300 s since the last byte either way |
