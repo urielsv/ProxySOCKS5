@@ -4,14 +4,6 @@
 #include "core/selector.h"
 #include "server/mgmt/mgmt_commands.h"
 
-struct mgmt_config {
-    unsigned max_sessions;
-    unsigned max_auth_failures;
-    unsigned auth_delay_unit_ms;
-    unsigned close_timeout_ms;
-    unsigned idle_timeout_ms; /* 0 reads mgmt-idle-timeout when the deadline is armed. */
-};
-
 struct mgmt_deps {
     struct users *users;
     struct settings *settings;

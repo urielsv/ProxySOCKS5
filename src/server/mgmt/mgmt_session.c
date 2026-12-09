@@ -5,11 +5,14 @@
 #include "server/access/metrics.h"
 #include "server/access/secret.h"
 #include "server/access/settings.h"
+#include "server/access/users.h"
+#include "server/mgmt/mgmt_authlimit.h"
 #include "server/mgmt/mgmt_line.h"
 #include "server/mgmt/mgmt_wire.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -31,6 +34,7 @@ struct mgmt_server {
     bool listen_counted;
     struct mgmt_config cfg;
     struct mgmt_deps deps;
+    struct mgmt_authlimit limit;
     struct mgmt_session *slots;
     size_t slot_count;
 };
@@ -48,6 +52,7 @@ struct mgmt_session {
     bool reply_active;
     bool executing;
     bool revoked;
+    bool own_revoke; /* The command in progress is the one that revoked this session. */
     bool peer_eof;
     bool stop_commands;
     uint64_t close_deadline_ms;
@@ -121,6 +126,9 @@ static void session_close(struct selector_key *key) {
         ses->fd = -1;
         count_fd(ses->srv, false);
     }
+    if (ses->srv->deps.users != NULL) {
+        users_detach(ses->srv->deps.users, &ses->peer.access);
+    }
     count_session(ses->srv, false);
     mgmt_line_wipe(&ses->line);
     ses->used = false;
@@ -188,6 +196,7 @@ static struct mgmt_ctx make_ctx(struct mgmt_session *ses) {
         .settings = ses->srv->deps.settings,
         .metrics = ses->srv->deps.metrics,
         .accesslog = ses->srv->deps.accesslog,
+        .authlimit = &ses->srv->limit,
         .config = &ses->srv->cfg,
     };
     (void)clock_gettime(CLOCK_MONOTONIC, &ctx.now);
@@ -247,6 +256,9 @@ static void take_line(struct mgmt_session *ses) {
         return;
     }
     (void)queue_status(ses);
+    if (ses->revoked) {
+        ses->stop_commands = true;
+    }
 }
 
 static void pump(struct mgmt_session *ses, bool refresh_idle) {
@@ -259,8 +271,12 @@ static void pump(struct mgmt_session *ses, bool refresh_idle) {
     if (ses->state == MGMT_OPEN) {
         fill_body(ses);
         if (ses->revoked && !ses->reply_active && !ses->executing && out_room(ses) >= LINE_ROOM) {
-            mgmt_reply_error(&ses->reply, MGMT_E_AUTH, "revoked");
-            if (queue_status(ses)) {
+            if (!ses->own_revoke) {
+                mgmt_reply_error(&ses->reply, MGMT_E_AUTH, "revoked");
+                if (queue_status(ses)) {
+                    ses->stop_commands = true;
+                }
+            } else {
                 ses->stop_commands = true;
             }
         }
@@ -389,6 +405,28 @@ static const fd_handler session_handler = {
     .handle_close = session_close,
 };
 
+static struct mgmt_session *session_from_access(struct access_session *access) {
+    struct mgmt_peer *peer =
+        (struct mgmt_peer *)((char *)access - offsetof(struct mgmt_peer, access));
+    return (struct mgmt_session *)((char *)peer - offsetof(struct mgmt_session, peer));
+}
+
+static void session_revoke(struct access_session *access) {
+    struct mgmt_session *ses = session_from_access(access);
+    if (!ses->used || ses->state == MGMT_DONE) {
+        return;
+    }
+    ses->revoked = true;
+    if (ses->executing) {
+        /* This command's reply is the one in progress; do not add a second notice. */
+        ses->own_revoke = true;
+        return;
+    }
+    if (ses->state == MGMT_OPEN && !ses->reply_active) {
+        pump(ses, false);
+    }
+}
+
 static void open_session(struct mgmt_server *srv, int fd, const struct sockaddr *addr,
                          socklen_t addr_len) {
     struct mgmt_session *ses = NULL;
@@ -408,6 +446,8 @@ static void open_session(struct mgmt_server *srv, int fd, const struct sockaddr 
     }
     (void)netutil_set_nosigpipe(fd);
     *ses = (struct mgmt_session){.used = true, .fd = fd, .state = MGMT_OPEN, .srv = srv};
+    ses->peer.access.kind = ACCESS_SESSION_MGMT;
+    ses->peer.access.revoke = session_revoke;
     if (addr != NULL && addr_len > 0 && (size_t)addr_len <= sizeof ses->peer.addr) {
         memcpy(&ses->peer.addr, addr, (size_t)addr_len);
     }
@@ -512,6 +552,7 @@ struct mgmt_server *mgmt_server_new(fd_selector s, int listen_fd, const struct m
     }
     srv->slots = slots;
     srv->slot_count = cfg->max_sessions;
+    mgmt_authlimit_init(&srv->limit);
     if (selector_fd_set_nio(listen_fd) < 0 || fcntl(listen_fd, F_SETFD, FD_CLOEXEC) < 0 ||
         selector_register(s, listen_fd, &listen_handler, OP_READ, srv, NULL) != SELECTOR_SUCCESS) {
         free(slots);
