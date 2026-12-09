@@ -67,6 +67,37 @@ static void tick(struct fixture *f) {
     ck_assert_int_eq(selector_select(f->selector), SELECTOR_SUCCESS);
 }
 
+/* The peer and the target are non-blocking, so one read can be short or early. */
+static ssize_t read_ready(struct fixture *f, int fd, void *buf, size_t len) {
+    uint8_t *out = buf;
+    size_t got = 0;
+    for (int i = 0; i < 40 && got < len; i++) {
+        ssize_t n = read(fd, out + got, len - got);
+        if (n > 0) {
+            got += (size_t)n;
+            continue;
+        }
+        if (n == 0) {
+            return got == 0 ? 0 : (ssize_t)got;
+        }
+        ck_assert(errno == EAGAIN || errno == EWOULDBLOCK);
+        tick(f);
+    }
+    return (ssize_t)got;
+}
+
+static int accept_ready(struct fixture *f, int listener) {
+    for (int i = 0; i < 40; i++) {
+        int fd = accept(listener, NULL, NULL);
+        if (fd >= 0) {
+            return fd;
+        }
+        ck_assert(errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+        tick(f);
+    }
+    return -1;
+}
+
 /* FR-009, FR-010, FR-011, FR-015, NFR-017 */
 START_TEST(pipelined_handshake_and_linger) {
     struct fixture f;
@@ -78,7 +109,7 @@ START_TEST(pipelined_handshake_and_linger) {
         tick(&f);
     }
     uint8_t reply[sizeof(expected)];
-    ck_assert_int_eq(read(f.peer, reply, sizeof(reply)), sizeof(reply));
+    ck_assert_int_eq(read_ready(&f, f.peer, reply, sizeof(reply)), (ssize_t)sizeof(reply));
     ck_assert_mem_eq(reply, expected, sizeof(reply));
     ck_assert_int_eq(read(f.peer, reply, sizeof(reply)), 0);
     ck_assert_uint_eq(socks5_server_sessions(f.server), 1);
@@ -124,19 +155,19 @@ START_TEST(early_data_and_idle_timeout) {
     int listener = target_listener(&address);
     send_connect(f.peer, &address);
     drive(&f, 8);
-    int dest = accept(listener, NULL, NULL);
+    int dest = accept_ready(&f, listener);
     ck_assert_int_ge(dest, 0);
     ck_assert_int_eq(selector_fd_set_nio(dest), 0);
 
     uint8_t data[14];
-    ck_assert_int_eq(read(f.peer, data, sizeof(data)), sizeof(data));
+    ck_assert_int_eq(read_ready(&f, f.peer, data, sizeof(data)), (ssize_t)sizeof(data));
     const uint8_t prefix[] = {5, 2, 1, 0, 5, 0, 0, 1};
     ck_assert_mem_eq(data, prefix, sizeof(prefix));
-    ck_assert_int_eq(read(dest, data, sizeof(data)), 5);
+    ck_assert_int_eq(read_ready(&f, dest, data, 5), 5);
     ck_assert_mem_eq(data, "early", 5);
     ck_assert_int_eq(write(dest, "pong", 4), 4);
     drive(&f, 3);
-    ck_assert_int_eq(read(f.peer, data, sizeof(data)), 4);
+    ck_assert_int_eq(read_ready(&f, f.peer, data, 4), 4);
     ck_assert_mem_eq(data, "pong", 4);
 
     /* The first deadline may re-arm when it predates the last transfer. */
@@ -224,7 +255,7 @@ START_TEST(reply_after_long_connect) {
     wait_ms(550);
     drive(&f, 4);
     uint8_t data[14];
-    ck_assert_int_eq(read(f.peer, data, sizeof(data)), sizeof(data));
+    ck_assert_int_eq(read_ready(&f, f.peer, data, sizeof(data)), (ssize_t)sizeof(data));
     ck_assert_int_eq(data[5], 0);
     cleanup(&f);
     ck_assert_int_eq(close(listener), 0);
@@ -274,7 +305,7 @@ START_TEST(connect_ipv6_destination) {
     drive(&f, 8);
 
     uint8_t reply[26];
-    ck_assert_int_eq(read(f.peer, reply, sizeof(reply)), sizeof(reply));
+    ck_assert_int_eq(read_ready(&f, f.peer, reply, sizeof(reply)), (ssize_t)sizeof(reply));
     const uint8_t expected[] = {5, 2, 1, 0, 5, 0, 0, 4};
     ck_assert_mem_eq(reply, expected, sizeof(expected));
     cleanup(&f);
