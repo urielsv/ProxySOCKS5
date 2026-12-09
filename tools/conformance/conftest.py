@@ -7,7 +7,9 @@ import socket
 
 import pytest
 
+from harness.mgmt import apply_settings
 from harness.mocks import Echo, Reset, Silent, Sink, Source
+from harness.proxy import ProxyProcess, time_scale
 
 _seed_key = pytest.StashKey[int]()
 
@@ -51,6 +53,52 @@ def _mock_fixture(name, factory, family):
 
 def _source(family):
     return Source(b"abc", family=family)
+
+
+@pytest.fixture(scope="session")
+def proxy_with():
+    """A running proxy per settings dict. Tests must not change a cached proxy."""
+    running = []
+
+    def launch(settings):
+        key = tuple(sorted(settings.items()))
+        for cached, proc in running:
+            if cached == key:
+                return proc
+        proc = ProxyProcess()
+        try:
+            proc.start(5 * time_scale())
+            apply_settings(proc.mgmt, proc.admin, dict(settings))
+        except BaseException:
+            proc.stop()
+            raise
+        running.append((key, proc))
+        return proc
+
+    yield launch
+    errors = []
+    for _, proc in reversed(running):
+        try:
+            proc.stop()
+        except BaseException as error:
+            errors.append(error)
+    if errors:
+        raise errors[0]
+
+
+@pytest.fixture(scope="session")
+def proxy(proxy_with):
+    return proxy_with({"allow-loopback": "on"})
+
+
+@pytest.fixture
+def fresh_proxy():
+    proc = ProxyProcess()
+    try:
+        proc.start(5 * time_scale())
+        yield proc
+    finally:
+        proc.stop()
 
 
 echo = _mock_fixture("echo", Echo, socket.AF_INET)
