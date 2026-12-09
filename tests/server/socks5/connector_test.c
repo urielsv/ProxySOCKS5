@@ -96,10 +96,11 @@ static uint64_t metric(struct fixture *f, const char *name) {
 static int local_socket(struct sockaddr_in *address, bool listening) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     ck_assert_int_ge(fd, 0);
-    *address =
-        (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    ck_assert_int_eq(bind(fd, (const struct sockaddr *)address, sizeof(*address)), 0);
-    socklen_t len = sizeof(*address);
+    struct sockaddr_storage bound;
+    socklen_t len;
+    ck_assert(netutil_parse_ip("127.0.0.1", 0, &bound, &len));
+    ck_assert_int_eq(bind(fd, (const struct sockaddr *)&bound, len), 0);
+    len = sizeof(*address);
     ck_assert_int_eq(getsockname(fd, (struct sockaddr *)address, &len), 0);
     if (listening) {
         ck_assert_int_eq(listen(fd, 8), 0);
