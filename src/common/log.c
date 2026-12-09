@@ -153,16 +153,10 @@ static void enqueue_line(const char *line, size_t length) {
     }
 }
 
-void log_emit(enum log_level level, const char *fmt, ...) {
-    if (!log_enabled(level)) {
-        return;
-    }
+static void emit_line(enum log_level level, const char *fmt, va_list args) {
     const int saved_errno = errno;
     char line[LOG_LINE_MAX + 1];
-    va_list args;
-    va_start(args, fmt);
     const size_t length = format_line(line, level, fmt, args);
-    va_end(args);
     if (length != 0) {
         if (logger.attached) {
             enqueue_line(line, length);
@@ -171,6 +165,23 @@ void log_emit(enum log_level level, const char *fmt, ...) {
         }
     }
     errno = saved_errno;
+}
+
+void log_emit(enum log_level level, const char *fmt, ...) {
+    if (!log_enabled(level)) {
+        return;
+    }
+    va_list args;
+    va_start(args, fmt);
+    emit_line(level, fmt, args);
+    va_end(args);
+}
+
+void log_emit_required_warning(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    emit_line(LOG_LEVEL_WARN, fmt, args);
+    va_end(args);
 }
 
 void log_attach(void (*notify)(void *), void *ctx) {
