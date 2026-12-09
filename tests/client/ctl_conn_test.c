@@ -2,6 +2,7 @@
 #include "common/netutil.h"
 #include "support/test_main.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
@@ -127,7 +128,8 @@ static enum ctl_exit run_script(const struct exchange *script, const char *comma
     fake->baseline = selector_count(fake->selector);
     fake->listener = socket(AF_INET, SOCK_STREAM, 0);
     ck_assert_int_ge(fake->listener, 0);
-    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    struct sockaddr_in addr = {.sin_family = AF_INET};
+    ck_assert_int_eq(inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr), 1);
     ck_assert_int_eq(bind(fake->listener, (struct sockaddr *)&addr, sizeof(addr)), 0);
     ck_assert_int_eq(listen(fake->listener, 4), 0);
     ck_assert_int_eq(selector_fd_set_nio(fake->listener), 0);
