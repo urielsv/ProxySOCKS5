@@ -261,7 +261,7 @@ One goroutine per accepted connection. Echo is a read-then-write-all loop over o
 mockdns -listen :53 -zone zone.txt
 ```
 
-Zone lines: `<name> A <ipv4>`, `<name> AAAA <ipv6>`, `<name> servfail`, `<name> delay <duration>`; `#` comments. Names are case-insensitive, absolute or relative to nothing (no origin). Wire handling: parse the 12-byte header, require `QR=0`, `OPCODE=0`, `QDCOUNT=1`, read the question name label by label (no compression pointers expected in queries; a pointer is `FORMERR`), answer with the question copied and each answer's name as pointer `0xC00C`, TTL 5 s. Delays use a timer per query, so a delayed name never blocks other queries. One UDP socket per listen address; no TCP (a `TC` answer is only produced if a zone exceeds 512 bytes, which the lab zone never does).
+Zone lines: `<name> A <ipv4>`, `<name> AAAA <ipv6>`, `<name> servfail`, `<name> delay <duration>`; `#` comments. Names are case-insensitive, absolute or relative to nothing (no origin). Wire handling: parse the 12-byte header, require `QR=0`, `OPCODE=0`, `QDCOUNT=1`, read the question name label by label (no compression pointers expected in queries; a pointer is `FORMERR`), answer with the question copied and each answer's name as pointer `0xC00C`, TTL 5 s. Delays use a timer per query, so a delayed name never blocks other queries. The UDP listener drops new delayed packets when 256 timers are already pending to bound memory under overload. One UDP socket per listen address; no TCP (a `TC` answer is only produced if a zone exceeds 512 bytes, which the lab zone never does).
 
 Lab zone (`tools/lab/zone.txt`), network `10.56.0.0/24` and `fd56::/64`:
 
