@@ -1,14 +1,18 @@
-"""Self-tests for the conformance harness without a proxy."""
+"""Self-tests for the conformance harness. Proxy cases use fake executables."""
 
 import errno
 import random
 import socket
+import threading
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
 from harness.chunking import Close, Mode, recv_exact, send_chunked, wait_close
+from harness.mgmt import apply_settings
 from harness.mocks import refused_port
+from harness.proxy import ProxyProcess
 from harness.socks5 import (
     Reply,
     auth,
@@ -178,3 +182,191 @@ def test_short_unknown_and_timed_out_replies():
         with pytest.raises(socket.timeout):
             read_reply(reader, 0.01)
         assert reader.gettimeout() is None
+
+
+def _executable(directory: Path, name: str, source: str) -> Path:
+    path = directory / name
+    path.write_text("#!/usr/bin/env python3\n" + source)
+    path.chmod(0o755)
+    return path
+
+
+def _use_binary(monkeypatch, path: Path) -> None:
+    monkeypatch.setenv("SOCKS5D", str(path))
+    monkeypatch.setenv("SOCKS5D_WRAPPER", "")
+
+
+_LISTEN = """
+args = sys.argv[1:]
+listeners = []
+for flag in ("-p", "-P"):
+    port = int(args[args.index(flag) + 1])
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", port))
+    sock.listen()
+    listeners.append(sock)
+"""
+
+
+# FR-012
+def test_proxy_start_reports_an_immediate_exit(tmp_path, monkeypatch):
+    source = 'import sys\nsys.stderr.write("boom\\n")\nsys.stderr.flush()\nsys.exit(1)\n'
+    binary = _executable(tmp_path, "exit.py", source)
+    _use_binary(monkeypatch, binary)
+    with pytest.raises(RuntimeError, match="boom"):
+        ProxyProcess().start(2)
+
+
+# FR-012
+def test_proxy_start_reports_a_process_that_never_listens(tmp_path, monkeypatch):
+    binary = _executable(tmp_path, "wait.py", "import time\nwhile True:\n    time.sleep(30)\n")
+    _use_binary(monkeypatch, binary)
+    with pytest.raises(RuntimeError, match="did not become ready"):
+        ProxyProcess().start(0.3)
+
+
+# FR-012, NFR-016
+def test_proxy_stop_rejects_a_sanitizer_report(tmp_path, monkeypatch):
+    source = (
+        "import signal, socket, sys, time\n"
+        + _LISTEN
+        + "def stop(*_args):\n"
+        + '    sys.stderr.write("ERROR: AddressSanitizer: heap-use-after-free\\n")\n'
+        + "    raise SystemExit(0)\n"
+        + "signal.signal(signal.SIGTERM, stop)\n"
+        + "while True:\n"
+        + "    time.sleep(30)\n"
+    )
+    _use_binary(monkeypatch, _executable(tmp_path, "asan.py", source))
+    proxy = ProxyProcess()
+    proxy.start(1)
+    with pytest.raises(RuntimeError, match="AddressSanitizer"):
+        proxy.stop()
+
+
+def _exit_on_signal(message: str) -> str:
+    return (
+        "import signal, socket, sys, time\n"
+        + _LISTEN
+        + "def stop(*_args):\n"
+        + f"    sys.stderr.write({message!r})\n"
+        + "    raise SystemExit(0)\n"
+        + "signal.signal(signal.SIGTERM, stop)\n"
+        + "while True:\n"
+        + "    time.sleep(30)\n"
+    )
+
+
+# NFR-016
+def test_proxy_stop_rejects_a_valgrind_summary(tmp_path, monkeypatch):
+    source = _exit_on_signal("==42== ERROR SUMMARY: 1 errors from 1 contexts\n")
+    _use_binary(monkeypatch, _executable(tmp_path, "valgrind.py", source))
+    proxy = ProxyProcess()
+    proxy.start(1)
+    with pytest.raises(RuntimeError, match="ERROR SUMMARY: 1"):
+        proxy.stop()
+
+
+# NFR-016
+def test_proxy_stop_accepts_a_clean_valgrind_summary(tmp_path, monkeypatch):
+    source = _exit_on_signal("==42== ERROR SUMMARY: 0 errors from 0 contexts\n")
+    _use_binary(monkeypatch, _executable(tmp_path, "clean.py", source))
+    proxy = ProxyProcess()
+    proxy.start(1)
+    proxy.stop()
+
+
+# FR-012
+def test_proxy_stop_kills_a_process_that_ignores_sigterm(tmp_path, monkeypatch):
+    source = (
+        "import signal, socket, sys, time\n"
+        + _LISTEN
+        + "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        + "while True:\n"
+        + "    time.sleep(30)\n"
+    )
+    _use_binary(monkeypatch, _executable(tmp_path, "ignore.py", source))
+    proxy = ProxyProcess()
+    proxy.start(1)
+    with pytest.raises(RuntimeError, match="ignored SIGTERM"):
+        proxy.stop()
+
+
+# FR-012
+def test_proxy_start_retries_once_when_the_address_is_in_use(tmp_path, monkeypatch):
+    source = (
+        "import signal, socket, sys, time\n"
+        "from pathlib import Path\n"
+        "marker = Path(sys.argv[0] + '.attempts')\n"
+        "if not marker.exists():\n"
+        "    marker.write_text('1')\n"
+        "    sys.stderr.write('EADDRINUSE\\n')\n"
+        "    raise SystemExit(1)\n"
+        + _LISTEN
+        + "signal.signal(signal.SIGTERM, lambda *_args: sys.exit(0))\n"
+        + "while True:\n"
+        + "    time.sleep(30)\n"
+    )
+    _use_binary(monkeypatch, _executable(tmp_path, "retry.py", source))
+    proxy = ProxyProcess()
+    proxy.start(1)
+    proxy.stop()
+
+
+def _management_server(script):
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    address = listener.getsockname()
+
+    def run():
+        try:
+            peer, _ = listener.accept()
+            with peer:
+                script(peer)
+        finally:
+            listener.close()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return address, thread
+
+
+# FR-013
+def test_apply_settings_sends_login_one_set_and_quit():
+    seen = []
+
+    def script(peer):
+        peer.sendall(b"+OK S5MP/1 1.0.0 ready\r\n")
+        buffer = b""
+        while len(seen) < 3:
+            buffer += peer.recv(256)
+            while b"\n" in buffer and len(seen) < 3:
+                line, _, buffer = buffer.partition(b"\n")
+                seen.append(line.rstrip(b"\r"))
+                peer.sendall(b"+OK\r\n")
+
+    address, thread = _management_server(script)
+    apply_settings(address, ("admin", "password"), {"allow-loopback": "on"})
+    thread.join(2)
+    assert seen == [b"LOGIN admin password", b"SET allow-loopback on", b"QUIT"]
+
+
+# FR-013
+def test_apply_settings_raises_on_a_negative_reply():
+    def script(peer):
+        peer.sendall(b"+OK S5MP/1 1.0.0 ready\r\n+OK welcome admin\r\n-ERR INVALID\r\n")
+        peer.recv(256)
+
+    address, thread = _management_server(script)
+    with pytest.raises(RuntimeError, match=r"-ERR INVALID"):
+        apply_settings(address, ("admin", "password"), {"connect-timeout": "3"})
+    thread.join(2)
+
+
+# FR-013
+def test_apply_settings_rejects_a_value_that_breaks_the_line():
+    with pytest.raises(ValueError, match="one line"):
+        apply_settings(("127.0.0.1", 1), ("admin", "password"), {"idle-timeout": "1\nQUIT"})
+

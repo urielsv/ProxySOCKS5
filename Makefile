@@ -165,7 +165,9 @@ conformance: all
 		exit 1; \
 	}
 	SOCKS5D="$(abspath $(B)/bin/socks5d)" SOCKS5CTL="$(abspath $(B)/bin/socks5ctl)" \
-		SOCKS5D_WRAPPER="$(WRAPPER)" $(PYTHON) -m pytest tools/conformance
+		SOCKS5D_WRAPPER="$(WRAPPER)" \
+		$(if $(findstring valgrind,$(WRAPPER)),CONFORMANCE_TIME_SCALE=10,) \
+		$(PYTHON) -m pytest tools/conformance
 
 clean:
 	rm -rf build bin

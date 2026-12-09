@@ -27,6 +27,8 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		return 3
 	}
 	switch args[0] {
+	case "env":
+		return envMode(ctx, args[1:], stderr, getenv)
 	case "probe":
 		return probe(args[1:], stdout, stderr, getenv)
 	case "run":
@@ -43,6 +45,10 @@ const usage = `usage:
               [-target N] [-step N] [-open-rate R] [-step-hold 30s] [-continue]
               [-expect-cap N] [-payload 64] [-interval 10s] [-duration 0s|inf]
               [-test NAME] [-variant NAME] [-reps N] [-reference FILE]
+              [-proxy-pid PID] [-mock-stats HOST:PORT[,HOST:PORT...]]
+              [-core-max 80] [-ref-ratio 1.5]
               [-handshake-p99 1s] [-echo-p99 100ms] [-lag-p99 10ms]
+  loadgen env [-out FILE] [-proxy-pid PID] [-gen-pid PID] [-mock-pid PID]
+              [-settings FILE] [-profile NAME] [-topology NAME] [-override LIST]
 
 SOCKS credentials are LOADGEN_USER and LOADGEN_PASS.`

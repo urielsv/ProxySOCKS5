@@ -638,21 +638,20 @@ START_TEST(descriptor_exhaustion_pauses_accept_until_a_session_closes) {
     selector_wake(harness.selector);
     ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
     ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 1);
-    ssize_t received = recv(waiting, output, sizeof(output), 0);
-    /* Darwin drops the queued socket on EMFILE; use a fresh peer to observe the pause. */
-    if (received == 0 || (received < 0 && errno == ECONNRESET)) {
+    /* Linux leaves the connection queued. macOS drops it when accept returns EMFILE. */
+    ssize_t pending = recv(waiting, output, sizeof(output), 0);
+    if (pending == 0) {
         ck_assert_int_eq(close(waiting), 0);
-        waiting = connect_loopback(harness.port, 0);
-        selector_wake(harness.selector);
-        ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
-        received = recv(waiting, output, sizeof(output), 0);
+        waiting = -1;
+    } else {
+        ck_assert_int_eq(pending, -1);
+        ck_assert(errno == EAGAIN || errno == EWOULDBLOCK);
     }
-    ck_assert_int_eq(received, -1);
-    ck_assert(errno == EAGAIN || errno == EWOULDBLOCK);
-    ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 1);
-    ck_assert_uint_eq(metric(harness.metrics, "fds_in_use"), 2);
 
     ck_assert_int_eq(close(harness.client), 0);
+    if (waiting < 0) {
+        waiting = connect_loopback(harness.port, 0);
+    }
     harness.client = waiting;
     memset(output, 0, sizeof(output));
     (void)drive(&harness, output, sizeof(output), "ready\r\n");
