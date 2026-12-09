@@ -12,7 +12,11 @@ One line per record, space-separated, fields in a fixed order, unknown values as
 2026-12-04T15:02:11Z alice 192.0.2.7:51544 example.org:443 93.184.215.14:443 0x00 1532 48211 2.413
 ```
 
-timestamp, username, client address, destination as requested, address actually connected, reply code, bytes client→destination, bytes destination→client, duration in seconds. Usernames are restricted (NFR-013), so a field can never contain a space or a newline.
+The fields are the UTC session start timestamp (`YYYY-MM-DDThh:mm:ssZ`), username, client address, requested destination, connected address, outcome, bytes client→destination, bytes destination→client, and duration in seconds to three decimal places. Addresses are written as `a.b.c.d:port`, `[addr]:port` for IPv6, or `name:port` for a requested domain.
+
+The outcome is the reply code (`0x00`–`0x08`), `-` when the session ended without a reply, or `auth-fail` for a failed authentication. A failed authentication uses its own start timestamp and a zero duration.
+
+Bytes outside `0x21`–`0x7E` in the username or requested domain are escaped as `\xHH` with uppercase hex digits (NFR-013). If the escaped username or domain exceeds 255 bytes, it is cut at an escape boundary to at most 253 bytes and ends in `..`. The domain port is appended after the escaped name. Each record ends in LF and is bounded by 1024 bytes.
 
 ## Considered options
 
