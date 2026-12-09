@@ -620,14 +620,17 @@ START_TEST(descriptor_exhaustion_pauses_accept_until_a_session_closes) {
     ck_assert_int_eq(setrlimit(RLIMIT_NOFILE, &lowered), 0);
     int files[64];
     size_t count = 0;
+    bool exhausted = false;
     while (count < sizeof(files) / sizeof(files[0])) {
         int fd = open("/dev/null", O_RDONLY);
         if (fd < 0) {
             ck_assert_int_eq(errno, EMFILE);
+            exhausted = true;
             break;
         }
         files[count++] = fd;
     }
+    ck_assert(exhausted);
     ck_assert_uint_gt(count, 0);
     ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
 
@@ -635,8 +638,19 @@ START_TEST(descriptor_exhaustion_pauses_accept_until_a_session_closes) {
     selector_wake(harness.selector);
     ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
     ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 1);
-    ck_assert_int_eq(recv(waiting, output, sizeof(output), 0), -1);
+    ssize_t received = recv(waiting, output, sizeof(output), 0);
+    /* Darwin drops the queued socket on EMFILE; use a fresh peer to observe the pause. */
+    if (received == 0 || (received < 0 && errno == ECONNRESET)) {
+        ck_assert_int_eq(close(waiting), 0);
+        waiting = connect_loopback(harness.port, 0);
+        selector_wake(harness.selector);
+        ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
+        received = recv(waiting, output, sizeof(output), 0);
+    }
+    ck_assert_int_eq(received, -1);
     ck_assert(errno == EAGAIN || errno == EWOULDBLOCK);
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 1);
+    ck_assert_uint_eq(metric(harness.metrics, "fds_in_use"), 2);
 
     ck_assert_int_eq(close(harness.client), 0);
     harness.client = waiting;
