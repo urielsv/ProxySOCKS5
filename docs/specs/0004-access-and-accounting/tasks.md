@@ -4,7 +4,7 @@ Vertical slices, each shippable and testable on its own. Each slice adds its sou
 
 Cross-spec blockers on 0002 name the module because 0002's task numbers are not fixed yet; `/to-tickets` replaces them with `0002/Tn`.
 
-- [ ] T1 `sha256` and `secret`: own SHA-256 with NIST vectors and split-feed tests; `/dev/urandom` seed read once, salt derivation, constant-time compare, wipe (1, 2, 5; NFR-011, C-003). Blocked by: 0001/T1.
+- [x] T1 `sha256` and `secret`: own SHA-256 with NIST vectors and split-feed tests; `/dev/urandom` seed read once, salt derivation, constant-time compare, wipe (1, 2, 5; NFR-011, C-003). Blocked by: 0001/T1.
 - [ ] T2 `users` store core: name and password validation, roles, add, delete, set password, set role, the FR-033 invariants, constant-time authentication with the dummy entry, `users_next` listing (3, 4, 6–12; FR-030, FR-033, NFR-011, NFR-013). Blocked by: T1.
 - [ ] T3 `users` session index: `struct access_session`, attach and detach, revoke on delete and on demotion, `keep_socks_sessions`, per-user byte and session counters (13–16; FR-032, FR-021, NFR-017). Blocked by: T2.
 - [ ] T4 `settings`: the S5MP §6 table, case-insensitive lookup, strict parsing and canonical rendering, pull getters, the `log-level` push and the `no-auth` warning (17–21; FR-031, NFR-008, NFR-009, NFR-021, NFR-024, ADR-0008). Blocked by: 0001/T1, 0002/T5.
