@@ -462,7 +462,8 @@ START_TEST(login_accepts_an_admin) {
 
     ck_assert_int_eq(send(harness.client, "METRICS\r\n", 9, 0), 9);
     memset(buf, 0, sizeof buf);
-    (void)drive(&harness, buf, sizeof buf, "-ERR INTERNAL\r\n");
+    (void)drive(&harness, buf, sizeof buf, "uptime_seconds ");
+    ck_assert_ptr_nonnull(strstr(buf, "+OK\r\n"));
     ck_assert_ptr_eq(strstr(buf, "authentication required"), NULL);
     stop(&harness);
 }
@@ -576,6 +577,38 @@ START_TEST(deleting_the_logged_in_user_finishes_the_reply_then_revokes) {
 }
 END_TEST
 
+/* FR-033, criterion 25 */
+START_TEST(demoting_the_logged_in_admin_closes_without_a_second_notice) {
+    struct harness harness = start(2, 0);
+    add_admin(harness.users, "root", "secret");
+    add_admin(harness.users, "other", "secret");
+    char buf[256] = {0};
+    (void)drive(&harness, buf, sizeof buf, "ready\r\n");
+    ck_assert_int_eq(send(harness.client, "LOGIN root secret\r\n", 19, 0), 19);
+    memset(buf, 0, sizeof buf);
+    (void)drive(&harness, buf, sizeof buf, "welcome root\r\n");
+
+    memset(buf, 0, sizeof buf);
+    ck_assert_int_eq(send(harness.client, "USER ROLE root user\r\n", 21, 0), 21);
+    size_t len = 0;
+    for (int i = 0; i < 40 && strstr(buf, "+OK\r\n") == NULL; i++) {
+        len = step_client(&harness, buf, len, sizeof buf);
+    }
+    ck_assert_ptr_nonnull(strstr(buf, "+OK\r\n"));
+    for (int i = 0; i < 8; i++) {
+        len = step_client(&harness, buf, len, sizeof buf);
+    }
+    ck_assert_ptr_eq(strstr(buf, "revoked"), NULL);
+
+    ck_assert_int_eq(close(harness.client), 0);
+    harness.client = -1;
+    char extra[8] = {0};
+    (void)drive(&harness, extra, sizeof extra, NULL);
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 0);
+    stop(&harness);
+}
+END_TEST
+
 Suite *test_suite(void) {
     Suite *suite = suite_create("mgmt_session");
     TCase *session = tcase_create("session");
@@ -592,6 +625,7 @@ Suite *test_suite(void) {
     tcase_add_test(session, a_login_delay_does_not_hold_up_another_session);
     tcase_add_test(session, the_third_failure_answers_and_closes);
     tcase_add_test(session, deleting_the_logged_in_user_finishes_the_reply_then_revokes);
+    tcase_add_test(session, demoting_the_logged_in_admin_closes_without_a_second_notice);
     suite_add_tcase(suite, session);
     return suite;
 }

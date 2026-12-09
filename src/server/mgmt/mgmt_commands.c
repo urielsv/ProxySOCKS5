@@ -2,8 +2,10 @@
 
 #include "common/log.h"
 #include "server/access/accesslog.h"
+#include "server/access/settings.h"
 #include "server/mgmt/mgmt_authlimit.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -134,6 +136,172 @@ static void login_ok(struct mgmt_peer *peer, struct mgmt_ctx *ctx, struct mgmt_s
     out->event = MGMT_EVENT_LOGIN_OK;
 }
 
+static bool store_ready(const struct mgmt_ctx *ctx, struct mgmt_reply *out) {
+    if (ctx != NULL && ctx->users != NULL) {
+        return true;
+    }
+    mgmt_reply_error(out, MGMT_E_INTERNAL, NULL);
+    return false;
+}
+
+static void fail_users(struct mgmt_reply *out, enum users_result result) {
+    enum mgmt_code code = MGMT_E_INTERNAL;
+    switch (result) {
+    case USERS_OK:
+        code = MGMT_OK;
+        break;
+    case USERS_INVALID:
+        code = MGMT_E_INVALID;
+        break;
+    case USERS_EXISTS:
+        code = MGMT_E_EXISTS;
+        break;
+    case USERS_NOTFOUND:
+        code = MGMT_E_NOTFOUND;
+        break;
+    case USERS_DENIED:
+        code = MGMT_E_DENIED;
+        break;
+    case USERS_LIMIT:
+        code = MGMT_E_LIMIT;
+        break;
+    }
+    mgmt_reply_error(out, code, NULL);
+}
+
+static void command_metrics(struct mgmt_ctx *ctx, struct mgmt_reply *out) {
+    struct metric_value snapshot[METRICS_COUNT] = {0};
+    if (ctx != NULL && ctx->metrics != NULL) {
+        metrics_snapshot(ctx->metrics, &ctx->now, snapshot);
+    }
+    reply_ok(out, NULL);
+    out->body = MGMT_BODY_METRICS;
+    memcpy(out->metrics, snapshot, sizeof snapshot);
+}
+
+static void command_get(const struct mgmt_command *cmd, struct mgmt_ctx *ctx,
+                        struct mgmt_reply *out) {
+    enum setting_id id;
+    struct mgmt_slice name = cmd->argv[0];
+    if (ctx == NULL || ctx->settings == NULL || name.ptr == NULL ||
+        !settings_lookup(name.ptr, name.len, &id)) {
+        mgmt_reply_error(out, MGMT_E_UNKNOWN, NULL);
+        return;
+    }
+    char value[SETTINGS_VALUE_MAX];
+    settings_render(ctx->settings, id, value);
+    reply_ok(out, value);
+}
+
+static void command_set(const struct mgmt_command *cmd, struct mgmt_ctx *ctx,
+                        struct mgmt_reply *out) {
+    enum setting_id id;
+    struct mgmt_slice name = cmd->argv[0];
+    struct mgmt_slice value = cmd->argv[1];
+    if (ctx == NULL || ctx->settings == NULL || name.ptr == NULL || value.ptr == NULL ||
+        !settings_lookup(name.ptr, name.len, &id)) {
+        mgmt_reply_error(out, MGMT_E_UNKNOWN, NULL);
+        return;
+    }
+    if (settings_set(ctx->settings, id, value.ptr, value.len) != SETTINGS_OK) {
+        mgmt_reply_error(out, MGMT_E_INVALID, NULL);
+        return;
+    }
+    char rendered[SETTINGS_VALUE_MAX];
+    settings_render(ctx->settings, id, rendered);
+    char text[64];
+    snprintf(text, sizeof text, "%s %s", settings_name(id), rendered);
+    reply_ok(out, text);
+}
+
+static void command_user_add(const struct mgmt_command *cmd, struct mgmt_ctx *ctx,
+                             struct mgmt_reply *out) {
+    struct mgmt_slice name = cmd->argv[0];
+    struct mgmt_slice role_text = cmd->argv[1];
+    struct mgmt_slice pass = cmd->argv[2];
+    enum user_role role;
+    if (!store_ready(ctx, out)) {
+        return;
+    }
+    if (name.ptr == NULL || role_text.ptr == NULL || pass.ptr == NULL ||
+        !users_parse_role(role_text.ptr, role_text.len, &role) ||
+        !users_valid_name((const uint8_t *)name.ptr, name.len) ||
+        !users_valid_password((const uint8_t *)pass.ptr, pass.len)) {
+        mgmt_reply_error(out, MGMT_E_INVALID, NULL);
+        return;
+    }
+    enum users_result result =
+        users_add(ctx->users, (const uint8_t *)name.ptr, name.len, (const uint8_t *)pass.ptr,
+                  pass.len, role);
+    if (result != USERS_OK) {
+        fail_users(out, result);
+        return;
+    }
+    reply_ok(out, NULL);
+}
+
+static void command_user_del(const struct mgmt_command *cmd, struct mgmt_peer *peer,
+                             struct mgmt_ctx *ctx, struct mgmt_reply *out) {
+    struct mgmt_slice name = cmd->argv[0];
+    if (!store_ready(ctx, out)) {
+        return;
+    }
+    bool keep =
+        ctx->settings != NULL && settings_bool(ctx->settings, SETTING_KEEP_SESSIONS_ON_DELETE);
+    size_t revoked = 0;
+    enum users_result result =
+        users_delete(ctx->users, (const uint8_t *)name.ptr, name.len, peer->user, peer->user_len,
+                     keep, &revoked);
+    if (result != USERS_OK) {
+        fail_users(out, result);
+        return;
+    }
+    char text[64];
+    snprintf(text, sizeof text, "closed %zu sessions", revoked);
+    reply_ok(out, text);
+}
+
+static void command_user_passwd(const struct mgmt_command *cmd, struct mgmt_ctx *ctx,
+                                struct mgmt_reply *out) {
+    struct mgmt_slice name = cmd->argv[0];
+    struct mgmt_slice pass = cmd->argv[1];
+    if (!store_ready(ctx, out)) {
+        return;
+    }
+    enum users_result result = USERS_INVALID;
+    if (name.ptr != NULL && pass.ptr != NULL) {
+        result = users_set_password(ctx->users, (const uint8_t *)name.ptr, name.len,
+                                    (const uint8_t *)pass.ptr, pass.len);
+    }
+    if (result != USERS_OK) {
+        fail_users(out, result);
+        return;
+    }
+    reply_ok(out, NULL);
+}
+
+static void command_user_role(const struct mgmt_command *cmd, struct mgmt_ctx *ctx,
+                              struct mgmt_reply *out) {
+    struct mgmt_slice name = cmd->argv[0];
+    struct mgmt_slice role_text = cmd->argv[1];
+    enum user_role role;
+    if (!store_ready(ctx, out)) {
+        return;
+    }
+    if (name.ptr == NULL || role_text.ptr == NULL ||
+        !users_parse_role(role_text.ptr, role_text.len, &role)) {
+        mgmt_reply_error(out, MGMT_E_INVALID, NULL);
+        return;
+    }
+    enum users_result result =
+        users_set_role(ctx->users, (const uint8_t *)name.ptr, name.len, role);
+    if (result != USERS_OK) {
+        fail_users(out, result);
+        return;
+    }
+    reply_ok(out, NULL);
+}
+
 static void login(const struct mgmt_command *cmd, struct mgmt_peer *peer, struct mgmt_ctx *ctx,
                   struct mgmt_reply *out) {
     struct mgmt_slice name = cmd->argv[0];
@@ -192,34 +360,125 @@ void mgmt_execute(const struct mgmt_command *cmd, struct mgmt_peer *peer, struct
         return;
     case MGMT_CMD_METRICS:
     case MGMT_CMD_METRICS_USERS:
+        command_metrics(ctx, out);
+        if (cmd->kind == MGMT_CMD_METRICS_USERS) {
+            out->body = MGMT_BODY_METRICS_USERS;
+        }
+        return;
     case MGMT_CMD_USERS:
+        reply_ok(out, NULL);
+        out->body = MGMT_BODY_USERS;
+        return;
     case MGMT_CMD_USER_ADD:
+        command_user_add(cmd, ctx, out);
+        return;
     case MGMT_CMD_USER_DEL:
+        command_user_del(cmd, peer, ctx, out);
+        return;
     case MGMT_CMD_USER_PASSWD:
+        command_user_passwd(cmd, ctx, out);
+        return;
     case MGMT_CMD_USER_ROLE:
+        command_user_role(cmd, ctx, out);
+        return;
     case MGMT_CMD_SETTINGS:
+        reply_ok(out, NULL);
+        out->body = MGMT_BODY_SETTINGS;
+        return;
     case MGMT_CMD_GET:
+        command_get(cmd, ctx, out);
+        return;
     case MGMT_CMD_SET:
+        command_set(cmd, ctx, out);
+        return;
     case MGMT_CMD_LOG:
         break;
     }
     mgmt_reply_error(out, MGMT_E_INTERNAL, NULL);
 }
 
-bool mgmt_reply_next(struct mgmt_reply *reply, const struct mgmt_ctx *ctx, char *buf, size_t cap,
-                     size_t *len) {
-    (void)ctx;
-    if (reply == NULL || buf == NULL || len == NULL || cap == 0 || reply->body != MGMT_BODY_HELP ||
-        reply->cursor.index >= sizeof synopsis / sizeof synopsis[0]) {
+static bool finish_line(size_t cap, size_t *len, int wrote) {
+    if (wrote < 0 || (size_t)wrote >= cap) {
+        return false;
+    }
+    *len = (size_t)wrote;
+    return true;
+}
+
+static bool next_help(struct mgmt_reply *reply, char *buf, size_t cap, size_t *len) {
+    if (reply->cursor.index >= sizeof synopsis / sizeof synopsis[0]) {
         return false;
     }
     const char *line = synopsis[reply->cursor.index++];
-    size_t n = strlen(line);
-    if (n >= cap) {
-        n = cap - 1;
+    return finish_line(cap, len, snprintf(buf, cap, "%s", line));
+}
+
+static bool next_settings(struct mgmt_reply *reply, const struct mgmt_ctx *ctx, char *buf,
+                          size_t cap, size_t *len) {
+    if (ctx == NULL || ctx->settings == NULL || reply->cursor.index >= SETTING_COUNT) {
+        return false;
     }
-    memcpy(buf, line, n);
-    buf[n] = '\0';
-    *len = n;
+    enum setting_id id = (enum setting_id)reply->cursor.index++;
+    char value[SETTINGS_VALUE_MAX];
+    size_t vlen = settings_render(ctx->settings, id, value);
+    return finish_line(cap, len,
+                       snprintf(buf, cap, "%s %.*s", settings_name(id), (int)vlen, value));
+}
+
+static bool next_metrics(struct mgmt_reply *reply, char *buf, size_t cap, size_t *len) {
+    if (reply->cursor.index >= METRICS_COUNT) {
+        return false;
+    }
+    const struct metric_value *metric = &reply->metrics[reply->cursor.index++];
+    const char *name = metric->name != NULL ? metric->name : "-";
+    return finish_line(cap, len, snprintf(buf, cap, "%s %" PRIu64, name, metric->value));
+}
+
+static bool next_users(struct mgmt_reply *reply, const struct mgmt_ctx *ctx, char *buf, size_t cap,
+                       size_t *len) {
+    if (ctx == NULL || ctx->users == NULL) {
+        return false;
+    }
+    struct users_info info;
+    if (!users_next(ctx->users, reply->cursor.users.after, reply->cursor.users.after_len, &info)) {
+        return false;
+    }
+    int wrote;
+    if (reply->body == MGMT_BODY_USERS) {
+        const char *role = users_role_name(info.role);
+        wrote = snprintf(buf, cap, "%.*s %s %" PRIu32, (int)info.name_len, (const char *)info.name,
+                         role != NULL ? role : "-", info.open_sessions);
+    } else {
+        wrote = snprintf(buf, cap, "%.*s %" PRIu64 " %" PRIu64 " %" PRIu64, (int)info.name_len,
+                         (const char *)info.name, info.bytes_up, info.bytes_down,
+                         info.sessions_total);
+    }
+    if (!finish_line(cap, len, wrote)) {
+        return false;
+    }
+    memcpy(reply->cursor.users.after, info.name, info.name_len);
+    reply->cursor.users.after_len = info.name_len;
     return true;
+}
+
+bool mgmt_reply_next(struct mgmt_reply *reply, const struct mgmt_ctx *ctx, char *buf, size_t cap,
+                     size_t *len) {
+    if (reply == NULL || buf == NULL || len == NULL || cap == 0) {
+        return false;
+    }
+    switch (reply->body) {
+    case MGMT_BODY_HELP:
+        return next_help(reply, buf, cap, len);
+    case MGMT_BODY_SETTINGS:
+        return next_settings(reply, ctx, buf, cap, len);
+    case MGMT_BODY_METRICS:
+        return next_metrics(reply, buf, cap, len);
+    case MGMT_BODY_METRICS_USERS:
+    case MGMT_BODY_USERS:
+        return next_users(reply, ctx, buf, cap, len);
+    case MGMT_BODY_NONE:
+    case MGMT_BODY_LOG:
+        return false;
+    }
+    return false;
 }
