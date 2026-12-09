@@ -88,7 +88,7 @@ void            auth_parser_wipe(struct auth_parser *p);      /* secret_wipe (00
 bool            auth_marshal(buffer *out, uint8_t status);    /* writes 01 <status> */
 ```
 
-`VER ≠ 0x01` → `AUTH_ERROR`. `ULEN = 0` jumps to `AUTH_PLEN`; `PLEN = 0` ends in `AUTH_DONE`. Empty fields are therefore well framed and fail at the store (criterion 7). The fields live in the parser, not in the I/O buffer, so a 513-byte message passes through a 512-byte buffer (edge case "513-byte sub-negotiation").
+`VER ≠ 0x01` → `AUTH_ERROR`. `ULEN = 0` jumps to `AUTH_PLEN`; `PLEN = 0` ends in `AUTH_DONE`. Empty fields are therefore well framed and fail at the store (criterion 7). The fields live in the parser, not in the I/O buffer, so a 513-byte message passes through a 512-byte buffer (edge case "513-byte sub-negotiation"). `auth_consume` erases each consumed password byte in the I/O buffer. `auth_parser_wipe` erases the parser copy and terminates an incomplete frame.
 
 ### `socks5/request.h`
 
@@ -176,7 +176,7 @@ bool              dest_is_self(const struct sockaddr *local, const struct sockad
 #include "socks5/request.h"
 
 struct connector_tally {
-    unsigned attempts;       /* sockets that reached connect() */
+    unsigned attempts;       /* connect() calls, excluding confirmed self-connections */
     unsigned denied;         /* candidates excluded by policy, including self-connections */
     unsigned invalid;        /* unspecified candidates */
     bool     any_refused;
@@ -204,6 +204,8 @@ struct connector {
     struct sockaddr_storage single; socklen_t single_len; bool single_pending;
     int fd;                             /* attempt socket, -1 when none */
     bool registered;
+    bool attempt_started;
+    enum connector_status status;
     struct sockaddr_storage peer; socklen_t peer_len;   /* address of the current or connected attempt */
     struct connector_tally tally;
 };
@@ -219,7 +221,7 @@ int  connector_take_fd(struct connector *c);                        /* after CON
 void connector_release(struct connector *c);                        /* idempotent: drops the attempt, frees the list */
 ```
 
-`connector_start` loops over the remaining candidates: normalise, `dest_check_address` with `allow-loopback` read now; `DENIED`/`INVALID` increment the tally and continue. Otherwise it creates a socket of that family (`selector_fd_set_nio`, `FD_CLOEXEC`, `netutil_set_nosigpipe`), counts `connect_attempts`, calls `metrics_connect_fallback` when this is the second attempt, and calls `connect`:
+`connector_start` loops over the remaining candidates: normalise, `dest_check_address` with `allow-loopback` read now; `DENIED`/`INVALID` increment the tally and continue. Otherwise it creates a socket of that family (`selector_fd_set_nio`, `FD_CLOEXEC`, `netutil_set_nosigpipe`), and calls `connect`:
 
 | `connect` result | Action |
 |---|---|
@@ -229,7 +231,9 @@ void connector_release(struct connector *c);                        /* idempoten
 
 `connector_on_writable` reads `SO_ERROR`: 0 → self check, then `CONNECTED` with interest dropped to `OP_NOOP`; non-zero → record, unregister, `connector_start`. `connector_on_timeout` records `ETIMEDOUT`, unregisters and continues. When the candidates run out it returns `FAILED`. `socket()` failing with `EAFNOSUPPORT` moves on to the next candidate; any other `socket()` error ends the request with `FAILED` and `last_error` set, which maps to `0x01`.
 
-`connector_failure_reply`: with no attempt, `0x02` if `denied > 0`, else `0x01` (criterion 21); otherwise `0x05` if `any_refused`, else `connector_reply_from_errno(last_error)` (criteria 28, 29).
+`connector_failure_reply` returns `0x05` if any connection was refused. If all candidates were filtered or turned out to be self-connections, it returns `0x02` if any candidate was denied and `0x01` otherwise (criteria 21–22). Other failures map from the last error (criteria 28–29).
+
+The connector records an attempt when it closes or completes, excluding confirmed self-connections (criteria 21–22). It records a fallback when the second counted attempt finishes. A skipped unsupported family preserves the last attempted failure. The connector closes unregistered sockets and updates their descriptor gauge. After registration, the session close handler owns both operations. The session must retain itself while calling connector functions that can unregister an attempt. `connector_take_fd` transfers a connected registration without closing it.
 
 ### `socks5/relay.h`
 
@@ -436,7 +440,7 @@ One allocation per session (the course pattern), sized `sizeof(struct socks5_ses
 | Accept accepted / rejected by max-clients | `metrics_session_opened`, `metrics_fd_opened` / `metrics_rejected_max_clients` |
 | Authentication | `metrics_auth(ok)`; on success `users_attach`; on failure an `ACCESS_OUTCOME_AUTH_FAIL` record with the received username, `started = now`, duration 0 (FR-042) |
 | Reply queued in full | `metrics_reply(code)`, `reply = code` |
-| Attempt socket created / closed | `metrics_connect_attempt`, `metrics_fd_opened` / `metrics_fd_closed`; `metrics_connect_fallback` on the second attempt |
+| Attempt socket created / closed | `metrics_fd_opened` / `metrics_fd_closed`; `metrics_connect_attempt` at completion or close for an attempt that was not excluded as a self-connection, and `metrics_connect_fallback` on the second counted attempt |
 | Resolution completed or timed out | `metrics_resolve(ok, latency_ms)` |
 | Relayed write of `n` bytes | `metrics_bytes(up, down)`, `users_add_bytes(&link, up, down)` |
 | Session end | access record (`ACCESS_OUTCOME_REPLY` with `reply`, or `ACCESS_OUTCOME_NO_REPLY`), `metrics_session_closed` |
