@@ -39,6 +39,29 @@ int netutil_sockaddr_format(char *buf, size_t size, const struct sockaddr *sa) {
     return snprintf(buf, size, "%s", length < 0 || (size_t)length >= sizeof full ? "-" : full);
 }
 
+void netutil_sockaddr_ipv4(struct in_addr address, uint16_t port, struct sockaddr_storage *out,
+                           socklen_t *len) {
+    struct sockaddr_in v4 = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr = address};
+#ifdef __APPLE__
+    v4.sin_len = sizeof(v4);
+#endif
+    memset(out, 0, sizeof(*out));
+    memcpy(out, &v4, sizeof(v4));
+    *len = sizeof(v4);
+}
+
+void netutil_sockaddr_ipv6(struct in6_addr address, uint16_t port, struct sockaddr_storage *out,
+                           socklen_t *len) {
+    struct sockaddr_in6 v6 = {
+        .sin6_family = AF_INET6, .sin6_port = htons(port), .sin6_addr = address};
+#ifdef __APPLE__
+    v6.sin6_len = sizeof(v6);
+#endif
+    memset(out, 0, sizeof(*out));
+    memcpy(out, &v6, sizeof(v6));
+    *len = sizeof(v6);
+}
+
 bool netutil_parse_ip(const char *text, uint16_t port, struct sockaddr_storage *out,
                       socklen_t *len) {
     /* Darwin accepts IPv6 zone suffixes and may look up their interfaces. */
@@ -46,29 +69,17 @@ bool netutil_parse_ip(const char *text, uint16_t port, struct sockaddr_storage *
         return false;
     }
 
-    struct sockaddr_in v4 = {.sin_family = AF_INET, .sin_port = htons(port)};
-    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_port = htons(port)};
-#ifdef __APPLE__
-    v4.sin_len = sizeof v4;
-    v6.sin6_len = sizeof v6;
-#endif
-
-    const void *address;
-    socklen_t length;
-    if (inet_pton(AF_INET, text, &v4.sin_addr) == 1) {
-        address = &v4;
-        length = sizeof v4;
-    } else if (inet_pton(AF_INET6, text, &v6.sin6_addr) == 1) {
-        address = &v6;
-        length = sizeof v6;
-    } else {
-        return false;
+    struct in_addr v4;
+    if (inet_pton(AF_INET, text, &v4) == 1) {
+        netutil_sockaddr_ipv4(v4, port, out, len);
+        return true;
     }
-
-    memset(out, 0, sizeof *out);
-    memcpy(out, address, length);
-    *len = length;
-    return true;
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, text, &v6) == 1) {
+        netutil_sockaddr_ipv6(v6, port, out, len);
+        return true;
+    }
+    return false;
 }
 
 int netutil_set_nosigpipe(int fd) {
