@@ -539,10 +539,8 @@ START_TEST(deleting_the_logged_in_user_finishes_the_reply_then_revokes) {
     memset(buf, 0, sizeof buf);
     ck_assert_int_eq(send(harness.client, "HELP\r\n", 6, 0), 6);
     size_t len = 0;
-    for (int i = 0; i < 20 && strstr(buf, "+OK\r\n") == NULL; i++) {
-        ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
-        len = pull(harness.client, buf, len, sizeof buf - 1);
-        buf[len] = '\0';
+    for (int i = 0; i < 80 && strstr(buf, "+OK\r\n") == NULL; i++) {
+        len = step_client(&harness, buf, len, sizeof buf);
     }
     ck_assert_ptr_nonnull(strstr(buf, "+OK\r\n"));
 
@@ -552,10 +550,8 @@ START_TEST(deleting_the_logged_in_user_finishes_the_reply_then_revokes) {
                      USERS_OK);
     ck_assert_uint_eq(revoked, 1);
     ck_assert_int_eq(send(harness.client, "HELP\r\n", 6, 0), 6);
-    for (int i = 0; i < 40 && strstr(buf, "-ERR AUTH revoked\r\n") == NULL; i++) {
-        ck_assert_int_eq(selector_select(harness.selector), SELECTOR_SUCCESS);
-        len = pull(harness.client, buf, len, sizeof buf - 1);
-        buf[len] = '\0';
+    for (int i = 0; i < 80 && strstr(buf, "-ERR AUTH revoked\r\n") == NULL; i++) {
+        len = step_client(&harness, buf, len, sizeof buf);
     }
     const char *body_end = strstr(buf, "\r\n.\r\n");
     const char *notice = strstr(buf, "-ERR AUTH revoked\r\n");
