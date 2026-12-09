@@ -5,11 +5,14 @@
 #include "server/access/metrics.h"
 #include "server/access/secret.h"
 #include "server/access/settings.h"
+#include "server/access/users.h"
+#include "server/mgmt/mgmt_authlimit.h"
 #include "server/mgmt/mgmt_line.h"
 #include "server/mgmt/mgmt_wire.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -31,6 +34,7 @@ struct mgmt_server {
     bool listen_counted;
     struct mgmt_config cfg;
     struct mgmt_deps deps;
+    struct mgmt_authlimit limit;
     struct mgmt_session *slots;
     size_t slot_count;
 };
@@ -45,9 +49,11 @@ struct mgmt_session {
     uint8_t in_raw[1024];
     uint8_t out_raw[4096];
     struct mgmt_reply reply;
+    bool greeting_pending;
     bool reply_active;
     bool executing;
     bool revoked;
+    bool own_revoke; /* The command in progress is the one that revoked this session. */
     bool peer_eof;
     bool stop_commands;
     uint64_t close_deadline_ms;
@@ -110,8 +116,11 @@ static void resume_listen(struct mgmt_server *srv) {
         return;
     }
     srv->paused = false;
-    (void)selector_set_interest(srv->selector, srv->listen_fd, OP_READ);
-    (void)selector_set_timeout(srv->selector, srv->listen_fd, 0);
+    if (selector_set_timeout(srv->selector, srv->listen_fd, 0) != SELECTOR_SUCCESS ||
+        selector_set_interest(srv->selector, srv->listen_fd, OP_READ) != SELECTOR_SUCCESS) {
+        log_emit(LOG_LEVEL_ERROR, "could not resume management listener");
+        (void)selector_unregister_fd(srv->selector, srv->listen_fd);
+    }
 }
 
 static void session_close(struct selector_key *key) {
@@ -121,8 +130,12 @@ static void session_close(struct selector_key *key) {
         ses->fd = -1;
         count_fd(ses->srv, false);
     }
+    if (ses->srv->deps.users != NULL) {
+        users_detach(ses->srv->deps.users, &ses->peer.access);
+    }
     count_session(ses->srv, false);
     mgmt_line_wipe(&ses->line);
+    secret_wipe(ses->in_raw, sizeof(ses->in_raw));
     ses->used = false;
     ses->state = MGMT_DONE;
     resume_listen(ses->srv);
@@ -147,12 +160,12 @@ static void arm(struct mgmt_session *ses, bool refresh_idle) {
             interest |= OP_WRITE;
         }
         /* A full reply line must fit before another command is read (criterion 42). */
-        if (!ses->peer_eof && !ses->revoked && buffer_can_write(&ses->in) &&
-            out_room(ses) >= LINE_ROOM) {
+        if (!ses->greeting_pending && !ses->peer_eof && !ses->revoked &&
+            buffer_can_write(&ses->in) && out_room(ses) >= LINE_ROOM) {
             interest |= OP_READ;
         }
     } else if (ses->state == MGMT_CLOSING) {
-        interest = buffer_can_read(&ses->out) ? OP_WRITE : OP_NOOP;
+        interest = OP_WRITE;
     } else if (ses->state == MGMT_LINGER) {
         interest = OP_READ;
     }
@@ -161,12 +174,16 @@ static void arm(struct mgmt_session *ses, bool refresh_idle) {
         return;
     }
     if (ses->state == MGMT_OPEN && refresh_idle) {
-        (void)selector_set_timeout(ses->srv->selector, ses->fd, idle_ms(ses));
+        if (selector_set_timeout(ses->srv->selector, ses->fd, idle_ms(ses)) != SELECTOR_SUCCESS) {
+            finish(ses);
+        }
     } else if (ses->state == MGMT_CLOSING || ses->state == MGMT_LINGER) {
         uint64_t now = mono_ms();
         uint32_t left =
             ses->close_deadline_ms > now ? (uint32_t)(ses->close_deadline_ms - now) : 1u;
-        (void)selector_set_timeout(ses->srv->selector, ses->fd, left);
+        if (selector_set_timeout(ses->srv->selector, ses->fd, left) != SELECTOR_SUCCESS) {
+            finish(ses);
+        }
     }
 }
 
@@ -188,6 +205,7 @@ static struct mgmt_ctx make_ctx(struct mgmt_session *ses) {
         .settings = ses->srv->deps.settings,
         .metrics = ses->srv->deps.metrics,
         .accesslog = ses->srv->deps.accesslog,
+        .authlimit = &ses->srv->limit,
         .config = &ses->srv->cfg,
     };
     (void)clock_gettime(CLOCK_MONOTONIC, &ctx.now);
@@ -247,6 +265,9 @@ static void take_line(struct mgmt_session *ses) {
         return;
     }
     (void)queue_status(ses);
+    if (ses->revoked) {
+        ses->stop_commands = true;
+    }
 }
 
 static void pump(struct mgmt_session *ses, bool refresh_idle) {
@@ -259,8 +280,12 @@ static void pump(struct mgmt_session *ses, bool refresh_idle) {
     if (ses->state == MGMT_OPEN) {
         fill_body(ses);
         if (ses->revoked && !ses->reply_active && !ses->executing && out_room(ses) >= LINE_ROOM) {
-            mgmt_reply_error(&ses->reply, MGMT_E_AUTH, "revoked");
-            if (queue_status(ses)) {
+            if (!ses->own_revoke) {
+                mgmt_reply_error(&ses->reply, MGMT_E_AUTH, "revoked");
+                if (queue_status(ses)) {
+                    ses->stop_commands = true;
+                }
+            } else {
                 ses->stop_commands = true;
             }
         }
@@ -286,8 +311,16 @@ static void pump(struct mgmt_session *ses, bool refresh_idle) {
         }
     }
     if (ses->used && ses->state == MGMT_CLOSING && !buffer_can_read(&ses->out)) {
-        (void)shutdown(ses->fd, SHUT_WR);
-        ses->state = MGMT_LINGER;
+        if (ses->peer_eof) {
+            finish(ses);
+            return;
+        }
+        if (shutdown(ses->fd, SHUT_WR) == 0) {
+            ses->state = MGMT_LINGER;
+        } else if (errno != EINTR) {
+            finish(ses);
+            return;
+        }
     }
     arm(ses, refresh_idle);
 }
@@ -352,6 +385,9 @@ static void session_write(struct selector_key *key) {
         }
         if (n > 0) {
             (void)buffer_read_adv(&ses->out, (size_t)n);
+            if (!buffer_can_read(&ses->out)) {
+                ses->greeting_pending = false;
+            }
             pump(ses, true);
             return;
         }
@@ -389,6 +425,28 @@ static const fd_handler session_handler = {
     .handle_close = session_close,
 };
 
+static struct mgmt_session *session_from_access(struct access_session *access) {
+    struct mgmt_peer *peer =
+        (struct mgmt_peer *)((char *)access - offsetof(struct mgmt_peer, access));
+    return (struct mgmt_session *)((char *)peer - offsetof(struct mgmt_session, peer));
+}
+
+static void session_revoke(struct access_session *access) {
+    struct mgmt_session *ses = session_from_access(access);
+    if (!ses->used || ses->state == MGMT_DONE) {
+        return;
+    }
+    ses->revoked = true;
+    if (ses->executing) {
+        /* This command's reply is the one in progress; do not add a second notice. */
+        ses->own_revoke = true;
+        return;
+    }
+    if (ses->state == MGMT_OPEN && !ses->reply_active) {
+        pump(ses, false);
+    }
+}
+
 static void open_session(struct mgmt_server *srv, int fd, const struct sockaddr *addr,
                          socklen_t addr_len) {
     struct mgmt_session *ses = NULL;
@@ -402,12 +460,20 @@ static void open_session(struct mgmt_server *srv, int fd, const struct sockaddr 
         (void)close(fd);
         return;
     }
-    if (selector_fd_set_nio(fd) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+    if (selector_fd_set_nio(fd) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
+        netutil_set_nosigpipe(fd) < 0) {
         (void)close(fd);
         return;
     }
-    (void)netutil_set_nosigpipe(fd);
-    *ses = (struct mgmt_session){.used = true, .fd = fd, .state = MGMT_OPEN, .srv = srv};
+    *ses = (struct mgmt_session){
+        .used = true,
+        .fd = fd,
+        .state = MGMT_OPEN,
+        .greeting_pending = true,
+        .srv = srv,
+    };
+    ses->peer.access.kind = ACCESS_SESSION_MGMT;
+    ses->peer.access.revoke = session_revoke;
     if (addr != NULL && addr_len > 0 && (size_t)addr_len <= sizeof ses->peer.addr) {
         memcpy(&ses->peer.addr, addr, (size_t)addr_len);
     }
@@ -447,8 +513,12 @@ static void listen_close(struct selector_key *key) {
 
 static void pause_listen(struct mgmt_server *srv) {
     srv->paused = true;
-    (void)selector_set_interest(srv->selector, srv->listen_fd, OP_NOOP);
-    (void)selector_set_timeout(srv->selector, srv->listen_fd, LISTEN_PAUSE_MS);
+    log_emit(LOG_LEVEL_WARN, "management listener paused after descriptor exhaustion");
+    if (selector_set_interest(srv->selector, srv->listen_fd, OP_NOOP) != SELECTOR_SUCCESS ||
+        selector_set_timeout(srv->selector, srv->listen_fd, LISTEN_PAUSE_MS) != SELECTOR_SUCCESS) {
+        log_emit(LOG_LEVEL_ERROR, "could not arm management listener retry");
+        (void)selector_unregister_fd(srv->selector, srv->listen_fd);
+    }
 }
 
 static void listen_read(struct selector_key *key) {
@@ -512,6 +582,7 @@ struct mgmt_server *mgmt_server_new(fd_selector s, int listen_fd, const struct m
     }
     srv->slots = slots;
     srv->slot_count = cfg->max_sessions;
+    mgmt_authlimit_init(&srv->limit);
     if (selector_fd_set_nio(listen_fd) < 0 || fcntl(listen_fd, F_SETFD, FD_CLOEXEC) < 0 ||
         selector_register(s, listen_fd, &listen_handler, OP_READ, srv, NULL) != SELECTOR_SUCCESS) {
         free(slots);
@@ -529,13 +600,13 @@ void mgmt_server_free(struct mgmt_server *srv) {
     if (srv == NULL) {
         return;
     }
+    if (srv->registered) {
+        (void)selector_unregister_fd(srv->selector, srv->listen_fd);
+    }
     for (size_t i = 0; i < srv->slot_count; i++) {
         if (srv->slots[i].used) {
             finish(&srv->slots[i]);
         }
-    }
-    if (srv->registered) {
-        (void)selector_unregister_fd(srv->selector, srv->listen_fd);
     }
     free(srv->slots);
     free(srv);
