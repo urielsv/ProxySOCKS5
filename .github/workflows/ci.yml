@@ -84,6 +84,13 @@ jobs:
       - name: Install conformance dependencies
         run: python -m pip install -r tools/conformance/requirements.txt
 
+      - name: Install curl when it is missing
+        run: |
+          if ! command -v curl >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y curl
+          fi
+
       - name: Run conformance with ASan and UBSan
         run: |
           sudo sysctl vm.mmap_rnd_bits=28

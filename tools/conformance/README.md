@@ -26,7 +26,7 @@ The pytest report header prints `CONFORMANCE_SEED`. Set it to replay a run with 
 CONFORMANCE_SEED=26 make conformance
 ```
 
-Missing pytest or an unavailable IPv4 or IPv6 loopback port fails the run. Curl is used by the later end-to-end client tests.
+Missing pytest or an unavailable IPv4 or IPv6 loopback port fails the run. `e2e/test_clients.py` needs `curl` and fails, rather than skips, when it is absent.
 
 ## Add a case
 
@@ -71,5 +71,6 @@ The cases below are assigned to their owning specs. This task adds the harness a
 | Silent destination: proxy stops reading the client, others unaffected | NFR-006, NFR-007 | `test_relay.py` | 0003 |
 | Max-clients: extra connection accepted and closed | NFR-009 | `test_limits.py` | 0003 |
 | `SIGTERM` closes everything, exit 0 | FR-012 | every fixture teardown; `test_shutdown.py` | 0003 |
+| 1 MiB file via `curl --socks5-hostname` and `--socks5`, SHA-256, `socks5ctl` commands | FR-005, FR-006, FR-042, FR-053 | `e2e/test_clients.py` | 0001 |
 | S5MP greeting, `LOGIN`, 3 failures, long line, `-ERR STATE` | FR-052, NFR-014 | `test_mgmt.py` | 0005 |
 | `USER DEL` closes the user's sessions | FR-032 | `test_mgmt.py` | 0004 |
