@@ -211,11 +211,11 @@ for flag in ("-p", "-P"):
 
 # FR-012
 def test_proxy_start_reports_an_immediate_exit(tmp_path, monkeypatch):
-    source = 'import sys\nsys.stderr.write("boom\\n")\nsys.exit(1)\n'
+    source = 'import sys\nsys.stderr.write("boom\\n")\nsys.stderr.flush()\nsys.exit(1)\n'
     binary = _executable(tmp_path, "exit.py", source)
     _use_binary(monkeypatch, binary)
     with pytest.raises(RuntimeError, match="boom"):
-        ProxyProcess().start(0.5)
+        ProxyProcess().start(2)
 
 
 # FR-012

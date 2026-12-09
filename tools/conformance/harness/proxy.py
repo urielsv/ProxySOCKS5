@@ -96,12 +96,15 @@ class ProxyProcess:
             ready = False
             try:
                 ready = self._await_ready(timeout)
-                stderr = "" if ready else self._read_stderr()
             finally:
                 if not ready:
                     self._reap()
             if ready:
                 return
+            try:
+                stderr = self._read_stderr()
+            finally:
+                self._discard_stderr()
             if attempt == 0 and _address_in_use(stderr):
                 continue
             raise RuntimeError("proxy did not become ready\n" + _tail(stderr))
@@ -190,16 +193,14 @@ class ProxyProcess:
     def _reap(self) -> None:
         proc = self._proc
         self._proc = None
+        if proc is None or proc.poll() is not None:
+            return
+        _signal_group(proc, signal.SIGTERM)
         try:
-            if proc is not None and proc.poll() is None:
-                _signal_group(proc, signal.SIGTERM)
-                try:
-                    proc.wait(1)
-                except subprocess.TimeoutExpired:
-                    _signal_group(proc, signal.SIGKILL)
-                    proc.wait(5)
-        finally:
-            self._discard_stderr()
+            proc.wait(1)
+        except subprocess.TimeoutExpired:
+            _signal_group(proc, signal.SIGKILL)
+            proc.wait(5)
 
     def _read_stderr(self) -> str:
         if self._stderr_path is None:
