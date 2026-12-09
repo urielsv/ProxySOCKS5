@@ -2,6 +2,7 @@
 # so reference/ is never compiled, linked, linted or formatted (C-007).
 
 PROFILE  ?= release
+PYTHON   ?= python3
 PROFILES := release debug asan tsan profile
 
 ifeq ($(filter $(PROFILE),$(PROFILES)),)
@@ -77,7 +78,7 @@ TEST_BINS := $(patsubst tests/%.c,$(B)/tests/%,$(TEST_SRCS))
 
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
-.PHONY: all hooks test clean check-dep release debug asan tsan profile lint FORCE
+.PHONY: all hooks test conformance clean check-dep release debug asan tsan profile lint FORCE
 
 all: hooks bin/socks5d bin/socks5ctl
 
@@ -156,6 +157,14 @@ lint:
 
 test: $(TEST_BINS) $(LINK_BIN)
 	sh tools/test/run-unit.sh $(TEST_BINS) $(LINK_BIN)
+
+conformance: all
+	@$(PYTHON) -m pytest --version >/dev/null 2>&1 || { \
+		echo "pytest unavailable. Install tools/conformance/requirements.txt for the selected Python." >&2; \
+		exit 1; \
+	}
+	SOCKS5D="$(abspath $(B)/bin/socks5d)" SOCKS5CTL="$(abspath $(B)/bin/socks5ctl)" \
+		SOCKS5D_WRAPPER="$(WRAPPER)" $(PYTHON) -m pytest tools/conformance
 
 clean:
 	rm -rf build bin
