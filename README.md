@@ -2,7 +2,7 @@
 
 A SOCKSv5 proxy server ([RFC 1928](https://www.rfc-editor.org/rfc/rfc1928), [RFC 1929](https://www.rfc-editor.org/rfc/rfc1929)) in C11, with its own management protocol and client. Built for *Protocolos de Comunicación*, ITBA, 2026/2.
 
-> **Status:** the build skeleton is in place. `make` produces `bin/socks5d` and `bin/socks5ctl`; both are stubs that exit 0 until the proxy and the management client land. The report and the stress tools are still to come. The sections marked *(pending)* fill in as they do (BR-004).
+> **Status:** `make` builds the SOCKS5 server and the one-shot management client. The server supports CONNECT to IP addresses and S5MP management. DNS, client watch mode, the report and stress tools are still to come (BR-004).
 
 ## Materials
 
@@ -12,7 +12,7 @@ A SOCKSv5 proxy server ([RFC 1928](https://www.rfc-editor.org/rfc/rfc1928), [RFC
 | Requirements catalog (FR, NFR, BR, C) | [`docs/requirements/`](docs/requirements/README.md) |
 | Architecture decision records | [`docs/adr/`](docs/adr/README.md) |
 | Specs | [`docs/specs/`](docs/specs/README.md) |
-| Management protocol (RFC-style) | `docs/rfc/` *(pending)* |
+| Management protocol (RFC-style draft) | [`docs/rfc/s5mp-v1.md`](docs/rfc/s5mp-v1.md) |
 | Report (PDF and sources) | `docs/report/` *(pending)* |
 | Possible extensions | [`docs/extensions.md`](docs/extensions.md) |
 | What we added beyond the statement | [`docs/requirements/extras.md`](docs/requirements/extras.md) |
@@ -41,11 +41,27 @@ brew install pkg-config check
 
 `make test` builds and runs the unit tests for the current profile. `make clean` removes `build/` and `bin/`.
 
-Objects and the per-profile binaries go to `build/<profile>/`. `bin/socks5d` and `bin/socks5ctl` are copies of whichever profile was built last. The two programs exit 0; the proxy behaviour is not in this tree yet.
+Objects and the per-profile binaries go to `build/<profile>/`. `bin/socks5d` and `bin/socks5ctl` are copies of whichever profile was built last.
 
-## Running *(pending)*
+## Running
 
-Command-line options follow the course staff's arguments document (BR-010), not yet published.
+Start the server with a bootstrap administrator, then use `socks5ctl` from another terminal (FR-053, FR-055, NFR-019, NFR-020).
+
+```sh
+bin/socks5d -a admin:example-password
+```
+
+```sh
+export S5MP_USER=admin S5MP_PASS=example-password
+bin/socks5ctl METRICS
+bin/socks5ctl USERS
+bin/socks5ctl GET max-clients
+bin/socks5ctl SET max-clients 256
+```
+
+The client connects to `127.0.0.1:8080` by default. `-L` accepts a numeric IPv4 or IPv6 address, `-P` chooses a port and `-u user:pass` overrides the environment credentials. `-h` shows usage and `-v` shows the version. Each invocation authenticates, executes one command and closes the connection. Multiline replies stream to stdout with dot-stuffing removed. Errors go to stderr. Exit codes are 0 for success, 1 for a server error, 2 for invalid arguments and 3 for a connection or protocol failure. Each network step has a 10-second timeout. Watch mode belongs to 0005/T9.
+
+Option letters follow the course staff's arguments document (BR-010).
 
 ## Contributing
 

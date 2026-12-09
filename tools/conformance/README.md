@@ -14,7 +14,7 @@ make conformance
 make conformance PROFILE=asan
 ```
 
-The target builds both C programs for the selected profile and passes their paths to pytest as `SOCKS5D` and `SOCKS5CTL`. It passes `WRAPPER` as `SOCKS5D_WRAPPER` and inherits the profile's sanitizer options. The proxy process fixture that consumes these variables belongs to 0001/T4.
+The target builds both C programs for the selected profile and passes their paths to pytest as `SOCKS5D` and `SOCKS5CTL`. It passes `WRAPPER` as `SOCKS5D_WRAPPER` and inherits the profile's sanitizer options. The management protocol and client cases launch the real proxy. `test_ctl.py` checks one-shot commands over IPv4 and IPv6, credential precedence, password operands, output and exit codes (FR-053, FR-055, NFR-011, NFR-013, NFR-019, NFR-020).
 
 The pytest report header prints `CONFORMANCE_SEED`. Set it to replay a run with the same random input and chunk boundaries.
 

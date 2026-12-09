@@ -21,7 +21,7 @@ src/client/main.c                     wiring, SIGINT handler, stdout/stderr sink
 tests/server/mgmt/*_test.c, tests/client/*_test.c, tools/conformance/test_mgmt_*.py
 ```
 
-Dependencies follow ADR-0017: `mgmt/` uses `access/`, `core/` and `common/` and never includes `socks5/`. `client/` uses only `core/` and `common/`. Only `mgmt_session` and `ctl_conn` do I/O. Everything else is a pure function over bytes and in-memory state, so it is unit-tested without sockets.
+Dependencies follow ADR-0017: `mgmt/` uses `access/`, `core/` and `common/` and never includes `socks5/`. `client/` uses only `core/` and `common/`. `secret_wipe` lives in `common/secret.{c,h}` so the client can erase credentials without depending on server internals. The access secret header re-exports it for existing server callers. Only `mgmt_session` and `ctl_conn` do I/O. Everything else is a pure function over bytes and in-memory state, so it is unit-tested without sockets.
 
 ### `src/common/s5mp.h` and `version.h`
 

@@ -71,13 +71,6 @@ bool secret_equal(const void *a, const void *b, size_t len) {
     return difference == 0;
 }
 
-void secret_wipe(void *p, size_t len) {
-    volatile unsigned char *bytes = p;
-    for (size_t i = 0; i < len; i++) {
-        bytes[i] = 0;
-    }
-}
-
 void secret_destroy(struct secret *s) {
     secret_wipe(s, sizeof(*s));
 }
