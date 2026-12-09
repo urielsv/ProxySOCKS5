@@ -2,6 +2,7 @@
  * rewritten and extended by the ProxySOCKS5 team. */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <signal.h>
 #include <stdio.h>
@@ -21,6 +22,8 @@
 #include "socks5/dest.h"
 #include "socks5/server.h"
 
+#define SHUTDOWN_DRAIN_MS 2000u
+
 static volatile sig_atomic_t signals;
 static fd_selector signal_selector;
 
@@ -30,6 +33,51 @@ static void stop(int signum) {
         ++signals;
     }
     selector_wake(signal_selector);
+}
+
+static void drain_expired(struct selector_key *key) {
+    bool *expired = key->data;
+    if (expired != NULL) {
+        *expired = true;
+    }
+}
+
+static const fd_handler drain_handler = {.handle_timeout = drain_expired};
+
+/* The selector only times out a registration, so a silent pipe carries the 2 s cap. */
+static void drain_access_log(fd_selector selector, struct accesslog *log) {
+    if (selector == NULL || !accesslog_pending(log) || signals >= 2) {
+        return;
+    }
+    int ends[2] = {-1, -1};
+    if (pipe(ends) < 0) {
+        log_emit(LOG_LEVEL_WARN, "could not bound access-log drain: %s", strerror(errno));
+        return;
+    }
+    bool expired = false;
+    bool registered = false;
+    if (selector_fd_set_nio(ends[0]) != 0 || selector_fd_set_nio(ends[1]) != 0 ||
+        fcntl(ends[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(ends[1], F_SETFD, FD_CLOEXEC) < 0 ||
+        selector_register(selector, ends[0], &drain_handler, OP_NOOP, &expired, NULL) !=
+            SELECTOR_SUCCESS) {
+        log_emit(LOG_LEVEL_WARN, "could not arm access-log drain");
+    } else {
+        registered = true;
+        if (selector_set_timeout(selector, ends[0], SHUTDOWN_DRAIN_MS) == SELECTOR_SUCCESS) {
+            while (accesslog_pending(log) && signals < 2 && !expired) {
+                if (selector_select(selector) != SELECTOR_SUCCESS) {
+                    break;
+                }
+            }
+        } else {
+            log_emit(LOG_LEVEL_WARN, "could not arm access-log drain");
+        }
+    }
+    if (registered) {
+        (void)selector_unregister_fd(selector, ends[0]);
+    }
+    (void)close(ends[0]);
+    (void)close(ends[1]);
 }
 
 static bool loopback(const struct sockaddr_storage *addr) {
@@ -217,16 +265,25 @@ static int run(const struct server_options *options, struct access *access) {
             break;
         }
     }
+restore_signals:
+    /* End sessions first so their records enter the log, then let that log flush. */
+    socks5_server_close(server);
+    mgmt_server_free(management);
+    management = NULL;
+    drain_access_log(selector, access->log);
     if (sigprocmask(SIG_BLOCK, &action.sa_mask, NULL) < 0) {
         log_emit(LOG_LEVEL_ERROR, "could not block shutdown signals");
         result = EXIT_FAILURE;
     }
-
-restore_signals:
-    socks5_server_free(server);
-    mgmt_server_free(management);
     accesslog_detach(access->log);
+    if (attached) {
+        logsink_detach(selector);
+        attached = false;
+    }
+    socks5_server_free(server);
+    server = NULL;
     resolver_destroy(resolver);
+    resolver = NULL;
     if (handles_term && sigaction(SIGTERM, &old_term, NULL) < 0) {
         result = EXIT_FAILURE;
     }
