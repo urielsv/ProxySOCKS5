@@ -149,6 +149,8 @@ static size_t step_client(struct harness *harness, char *buf, size_t len, size_t
             }
         }
     }
+    /* A reply can arrive just after the client poll. Do not block on the idle deadline. */
+    selector_wake(harness->selector);
     ck_assert_int_eq(selector_select(harness->selector), SELECTOR_SUCCESS);
     if (harness->client >= 0) {
         len = pull(harness->client, buf, len, cap - 1);
