@@ -159,7 +159,7 @@ def read_reply(sock, timeout: float) -> Reply        # reads exactly one complet
 class Mode(Enum): WHOLE, BYTE, RANDOM, PIPELINED
 def send_chunked(sock, data: bytes, mode: Mode, rng: random.Random) -> None
 def recv_exact(sock, n: int, timeout: float) -> bytes
-class Close(Enum): FIN, RST, OPEN                    # OPEN: still open when the timeout expired
+class Close(Enum): FIN, RST, OPEN                    # OPEN: no close observed
 def wait_close(sock, timeout: float, drain: bool = True) -> Close
 
 # harness/mocks.py  (each runs on a daemon thread, binds 127.0.0.1 or ::1 on port 0)
@@ -177,6 +177,8 @@ class ProxyProcess:
 # harness/mgmt.py
 def apply_settings(addr, admin, settings: dict[str, str]) -> None   # LOGIN, one SET each, QUIT; raises on -ERR
 ```
+
+`wait_close` usually drains pending bytes to observe FIN or RST. With `drain=False`, a peekable byte returns `OPEN` and stays buffered, since a portable socket read cannot observe FIN past pending data without consuming it.
 
 `PIPELINED` sends every message passed in one `send`; `BYTE` sets `TCP_NODELAY` and pauses 2 ms between bytes. The kernel may still coalesce, so this mode is best effort; parsers are proven byte-by-byte in 0003's unit tests.
 
