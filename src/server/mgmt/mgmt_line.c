@@ -1,5 +1,7 @@
 #include "mgmt_line.h"
 
+#include "server/access/secret.h"
+
 void mgmt_line_init(struct mgmt_line *line) {
     *line = (struct mgmt_line){0};
 }
@@ -37,10 +39,7 @@ const char *mgmt_line_text(const struct mgmt_line *line, size_t *len) {
 }
 
 void mgmt_line_wipe(struct mgmt_line *line) {
-    volatile unsigned char *bytes = (volatile unsigned char *)line->data;
-    for (size_t i = 0; i < sizeof(line->data); i++) {
-        bytes[i] = 0;
-    }
+    secret_wipe(line->data, sizeof line->data);
     line->len = 0;
     line->ready = false;
 }

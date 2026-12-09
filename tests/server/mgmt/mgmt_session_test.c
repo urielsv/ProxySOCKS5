@@ -1,4 +1,6 @@
 #include "server/access/metrics.h"
+#include "server/access/secret.h"
+#include "server/access/users.h"
 #include "server/mgmt/mgmt_session.h"
 #include "support/test_main.h"
 
@@ -7,9 +9,10 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <stdbool.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -33,6 +36,8 @@ struct harness {
     fd_selector selector;
     struct mgmt_server *server;
     struct metrics *metrics;
+    struct secret *secret;
+    struct users *users;
     int client;
     uint16_t port;
 };
@@ -65,7 +70,7 @@ static int connect_loopback(uint16_t port, int rcvbuf) {
     return fd;
 }
 
-static struct harness start(unsigned max_sessions, int rcvbuf) {
+static struct harness start_at(unsigned max_sessions, int rcvbuf, unsigned delay_ms) {
     const struct timespec origin = {0};
     struct harness harness = {0};
     uint16_t port = 0;
@@ -76,15 +81,24 @@ static struct harness start(unsigned max_sessions, int rcvbuf) {
     cfg.max_sessions = max_sessions;
     cfg.idle_timeout_ms = 60000;
     cfg.close_timeout_ms = 5000;
-    harness.selector = selector_new(8);
+    cfg.auth_delay_unit_ms = delay_ms;
+    harness.selector = selector_new(16);
     harness.metrics = metrics_new(&origin);
-    struct mgmt_deps deps = {.metrics = harness.metrics};
+    harness.secret = calloc(1, sizeof(*harness.secret));
+    ck_assert_ptr_nonnull(harness.secret);
+    harness.users = users_new(8, harness.secret);
+    struct mgmt_deps deps = {.metrics = harness.metrics, .users = harness.users};
     ck_assert_ptr_nonnull(harness.selector);
     ck_assert_ptr_nonnull(harness.metrics);
+    ck_assert_ptr_nonnull(harness.users);
     harness.server = mgmt_server_new(harness.selector, listen_fd, &cfg, &deps);
     ck_assert_ptr_nonnull(harness.server);
     harness.client = connect_loopback(port, rcvbuf);
     return harness;
+}
+
+static struct harness start(unsigned max_sessions, int rcvbuf) {
+    return start_at(max_sessions, rcvbuf, 1000);
 }
 
 static void stop(struct harness *harness) {
@@ -93,6 +107,9 @@ static void stop(struct harness *harness) {
     }
     mgmt_server_free(harness->server);
     selector_destroy(harness->selector);
+    users_free(harness->users);
+    secret_destroy(harness->secret);
+    free(harness->secret);
     metrics_free(harness->metrics);
 }
 
@@ -117,6 +134,29 @@ static int body_ends(const char *buf) {
         count++;
     }
     return count;
+}
+
+/* A reply already in the client socket must be read before select, or the idle deadline blocks. */
+static size_t step_client(struct harness *harness, char *buf, size_t len, size_t cap) {
+    if (harness->client >= 0) {
+        struct pollfd ready = {.fd = harness->client, .events = POLLIN};
+        if (poll(&ready, 1, 20) > 0 && (ready.revents & POLLIN) != 0) {
+            size_t before = len;
+            len = pull(harness->client, buf, len, cap - 1);
+            buf[len] = '\0';
+            if (len > before) {
+                return len;
+            }
+        }
+    }
+    /* A reply can arrive just after the client poll. Do not block on the idle deadline. */
+    selector_wake(harness->selector);
+    ck_assert_int_eq(selector_select(harness->selector), SELECTOR_SUCCESS);
+    if (harness->client >= 0) {
+        len = pull(harness->client, buf, len, cap - 1);
+        buf[len] = '\0';
+    }
+    return len;
 }
 
 static size_t drive(struct harness *harness, char *buf, size_t cap, const char *until) {
@@ -402,6 +442,140 @@ START_TEST(eof_answers_a_complete_line_and_a_reset_closes) {
 }
 END_TEST
 
+static void add_admin(struct users *users, const char *name, const char *pass) {
+    ck_assert_int_eq(users_add(users, (const uint8_t *)name, strlen(name), (const uint8_t *)pass,
+                               strlen(pass), USER_ROLE_ADMIN),
+                     USERS_OK);
+}
+
+/* FR-052 */
+START_TEST(login_accepts_an_admin) {
+    struct harness harness = start(2, 0);
+    add_admin(harness.users, "root", "secret");
+    char buf[256] = {0};
+    (void)drive(&harness, buf, sizeof buf, "ready\r\n");
+    ck_assert_int_eq(send(harness.client, "LOGIN root secret\r\n", 19, 0), 19);
+    memset(buf, 0, sizeof buf);
+    (void)drive(&harness, buf, sizeof buf, "welcome root\r\n");
+    ck_assert_ptr_nonnull(strstr(buf, "+OK welcome root\r\n"));
+    ck_assert_ptr_eq(strstr(buf, "secret"), NULL);
+
+    ck_assert_int_eq(send(harness.client, "METRICS\r\n", 9, 0), 9);
+    memset(buf, 0, sizeof buf);
+    (void)drive(&harness, buf, sizeof buf, "-ERR INTERNAL\r\n");
+    ck_assert_ptr_eq(strstr(buf, "authentication required"), NULL);
+    stop(&harness);
+}
+END_TEST
+
+/* NFR-006, NFR-014 */
+START_TEST(a_login_delay_does_not_hold_up_another_session) {
+    struct harness harness = start_at(4, 0, 400);
+    add_admin(harness.users, "root", "secret");
+    char buf[256] = {0};
+    (void)drive(&harness, buf, sizeof buf, "ready\r\n");
+    ck_assert_int_eq(send(harness.client, "LOGIN root nope\r\n", 17, 0), 17);
+    memset(buf, 0, sizeof buf);
+    (void)drive(&harness, buf, sizeof buf, "-ERR AUTH\r\n");
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_auth_failures"), 1);
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 1);
+
+    memset(buf, 0, sizeof buf);
+    ck_assert_int_eq(send(harness.client, "LOGIN root nope\r\n", 17, 0), 17);
+    int other = connect_loopback(harness.port, 0);
+    char other_buf[1024] = {0};
+    struct sink sink = {.buf = other_buf, .cap = sizeof other_buf, .one_byte = false};
+    ck_assert_int_eq(
+        selector_register(harness.selector, other, &sink_handler, OP_READ, &sink, NULL),
+        SELECTOR_SUCCESS);
+    ck_assert_int_eq(send(other, "HELP\r\n", 6, 0), 6);
+
+    bool help_done = false;
+    size_t len = 0;
+    for (int i = 0; i < 80 && !help_done; i++) {
+        len = step_client(&harness, buf, len, sizeof buf);
+        help_done = body_ends(other_buf) >= 1;
+    }
+    ck_assert(help_done);
+    ck_assert_ptr_nonnull(strstr(other_buf, "\r\nHELP\r\n"));
+    ck_assert_ptr_eq(strstr(buf, "-ERR AUTH"), NULL);
+
+    for (int i = 0; i < 80 && strstr(buf, "-ERR AUTH") == NULL; i++) {
+        len = step_client(&harness, buf, len, sizeof buf);
+    }
+    ck_assert_ptr_nonnull(strstr(buf, "-ERR AUTH\r\n"));
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 2);
+    ck_assert_int_eq(selector_unregister_fd(harness.selector, other), SELECTOR_SUCCESS);
+    ck_assert_int_eq(close(other), 0);
+    stop(&harness);
+}
+END_TEST
+
+/* NFR-014 */
+START_TEST(the_third_failure_answers_and_closes) {
+    struct harness harness = start_at(2, 0, 80);
+    add_admin(harness.users, "root", "secret");
+    char buf[128] = {0};
+    (void)drive(&harness, buf, sizeof buf, "ready\r\n");
+    for (int i = 0; i < 3; i++) {
+        ck_assert_int_eq(send(harness.client, "LOGIN root nope\r\n", 17, 0), 17);
+        memset(buf, 0, sizeof buf);
+        (void)drive(&harness, buf, sizeof buf, "-ERR AUTH\r\n");
+    }
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_auth_failures"), 3);
+    ck_assert_int_eq(close(harness.client), 0);
+    harness.client = -1;
+    char extra[8] = {0};
+    (void)drive(&harness, extra, sizeof extra, NULL);
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 0);
+    stop(&harness);
+}
+END_TEST
+
+/* FR-032, NFR-011 */
+START_TEST(deleting_the_logged_in_user_finishes_the_reply_then_revokes) {
+    struct harness harness = start(2, 0);
+    add_admin(harness.users, "root", "secret");
+    add_admin(harness.users, "other", "secret");
+    char buf[2048] = {0};
+    (void)drive(&harness, buf, sizeof buf, "ready\r\n");
+    ck_assert_int_eq(send(harness.client, "LOGIN root secret\r\n", 19, 0), 19);
+    memset(buf, 0, sizeof buf);
+    (void)drive(&harness, buf, sizeof buf, "welcome root\r\n");
+
+    memset(buf, 0, sizeof buf);
+    ck_assert_int_eq(send(harness.client, "HELP\r\n", 6, 0), 6);
+    size_t len = 0;
+    for (int i = 0; i < 80 && strstr(buf, "+OK\r\n") == NULL; i++) {
+        len = step_client(&harness, buf, len, sizeof buf);
+    }
+    ck_assert_ptr_nonnull(strstr(buf, "+OK\r\n"));
+
+    size_t revoked = 0;
+    ck_assert_int_eq(users_delete(harness.users, (const uint8_t *)"root", 4,
+                                  (const uint8_t *)"other", 5, false, &revoked),
+                     USERS_OK);
+    ck_assert_uint_eq(revoked, 1);
+    ck_assert_int_eq(send(harness.client, "HELP\r\n", 6, 0), 6);
+    for (int i = 0; i < 80 && strstr(buf, "-ERR AUTH revoked\r\n") == NULL; i++) {
+        len = step_client(&harness, buf, len, sizeof buf);
+    }
+    const char *body_end = strstr(buf, "\r\n.\r\n");
+    const char *notice = strstr(buf, "-ERR AUTH revoked\r\n");
+    ck_assert_ptr_nonnull(body_end);
+    ck_assert_ptr_nonnull(notice);
+    ck_assert(body_end < notice);
+    ck_assert_int_eq(body_ends(buf), 1);
+
+    ck_assert_int_eq(close(harness.client), 0);
+    harness.client = -1;
+    char extra[8] = {0};
+    (void)drive(&harness, extra, sizeof extra, NULL);
+    ck_assert_uint_eq(metric(harness.metrics, "mgmt_sessions_current"), 0);
+    stop(&harness);
+}
+END_TEST
+
 Suite *test_suite(void) {
     Suite *suite = suite_create("mgmt_session");
     TCase *session = tcase_create("session");
@@ -414,6 +588,10 @@ Suite *test_suite(void) {
     tcase_add_test(session, a_slow_reader_receives_the_same_bytes_as_a_fast_one);
     tcase_add_test(session, a_peer_that_does_not_read_does_not_stall_another_session);
     tcase_add_test(session, eof_answers_a_complete_line_and_a_reset_closes);
+    tcase_add_test(session, login_accepts_an_admin);
+    tcase_add_test(session, a_login_delay_does_not_hold_up_another_session);
+    tcase_add_test(session, the_third_failure_answers_and_closes);
+    tcase_add_test(session, deleting_the_logged_in_user_finishes_the_reply_then_revokes);
     suite_add_tcase(suite, session);
     return suite;
 }

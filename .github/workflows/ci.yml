@@ -67,7 +67,7 @@ jobs:
             echo "check is linked into a shipped binary"
             exit 1
           fi
-          if nm bin/socks5d bin/socks5ctl | grep -i check; then
+          if nm bin/socks5d bin/socks5ctl | grep -E 'srunner_|suite_create|tcase_|_ck_assert'; then
             echo "check symbols are in a shipped binary"
             exit 1
           fi

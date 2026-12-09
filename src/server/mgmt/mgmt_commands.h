@@ -3,6 +3,7 @@
 
 #include "common/s5mp.h"
 #include "server/access/metrics.h"
+#include "server/access/users.h"
 #include "server/mgmt/mgmt_parse.h"
 
 #include <stdbool.h>
@@ -41,7 +42,8 @@ enum mgmt_event { MGMT_EVENT_NONE, MGMT_EVENT_LOGIN_OK, MGMT_EVENT_LOGIN_FAILED 
 
 struct mgmt_reply {
     enum mgmt_code code;
-    char text[256];
+    /* Holds "welcome " plus a 255-byte username (criterion 19). */
+    char text[S5MP_CRED_MAX + 16];
     enum mgmt_body body;
     union {
         size_t index;
@@ -63,15 +65,23 @@ struct users;
 struct settings;
 struct accesslog;
 struct mgmt_authlimit;
-struct mgmt_config;
 
-/* Authentication state of one management session. The access-session link arrives with users. */
+struct mgmt_config {
+    unsigned max_sessions;
+    unsigned max_auth_failures;
+    unsigned auth_delay_unit_ms;
+    unsigned close_timeout_ms;
+    unsigned idle_timeout_ms; /* 0 reads mgmt-idle-timeout when the deadline is armed. */
+};
+
+/* Authentication state of one management session. */
 struct mgmt_peer {
     bool authenticated;
     uint8_t user[S5MP_CRED_MAX];
     size_t user_len;
     unsigned auth_failures;
     struct sockaddr_storage addr;
+    struct access_session access; /* kind and revoke are set by the session */
 };
 
 struct mgmt_ctx {
