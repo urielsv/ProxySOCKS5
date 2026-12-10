@@ -77,6 +77,8 @@ static size_t format_line(char line[LOG_LINE_MAX + 1], enum log_level level, con
         return 0;
     }
     const size_t room = LOG_LINE_MAX - (size_t)header;
+    /* The variadic entry points initialize args before passing it here. */
+    // NOLINTNEXTLINE(clang-analyzer-valist.Uninitialized)
     int length = vsnprintf(line + header, room, fmt, args);
     if (length < 0) {
         return 0;

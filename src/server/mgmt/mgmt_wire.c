@@ -34,8 +34,8 @@ bool mgmt_wire_status(buffer *out, const struct mgmt_reply *reply) {
     char text[sizeof reply->text];
     size_t used = 0;
     for (size_t i = 0; reply->text[i] != '\0' && used + 1 < sizeof text; i++) {
-        unsigned char byte = (unsigned char)reply->text[i];
-        text[used++] = (byte == '\r' || byte == '\n' || byte == '\0') ? '?' : (char)byte;
+        const char byte = reply->text[i];
+        text[used++] = (char)((byte == '\r' || byte == '\n') ? '?' : byte);
     }
     text[used] = '\0';
 
@@ -65,8 +65,8 @@ bool mgmt_wire_body_line(buffer *out, const char *line, size_t len) {
         raw[used++] = '.';
     }
     for (size_t i = 0; i < len; i++) {
-        unsigned char byte = (unsigned char)line[i];
-        raw[used++] = (byte == '\r' || byte == '\n' || byte == '\0') ? '?' : (char)byte;
+        const char byte = line[i];
+        raw[used++] = (char)((byte == '\r' || byte == '\n' || byte == '\0') ? '?' : byte);
     }
     raw[used++] = '\r';
     raw[used++] = '\n';

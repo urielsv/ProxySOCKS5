@@ -9,6 +9,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define TEST_THREAD_SANITIZER
+#endif
+#endif
+
 static fd_selector signal_selector;
 
 static void wake_on_signal(int signum) {
@@ -62,6 +68,12 @@ START_TEST(wake_from_a_worker_or_signal_runs_callback_on_the_loop) {
         void *result;
         ck_assert_int_eq(pthread_join(worker, &result), 0);
         ck_assert_ptr_null(result);
+#if defined(__SANITIZE_THREAD__) || defined(TEST_THREAD_SANITIZER)
+        /* TSan can defer the signal handler until after the EINTR recovery poll. */
+        if (ctx.from_signal && ctx.calls == iteration) {
+            ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+        }
+#endif
         ck_assert_uint_eq(ctx.calls, iteration + 1);
     }
     ck_assert_int_eq(sigaction(SIGUSR1, &old, NULL), 0);

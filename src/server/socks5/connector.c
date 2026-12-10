@@ -273,7 +273,8 @@ enum connector_status connector_start(struct connector *c) {
             fail_attempt(c, errno);
             return CONNECTOR_FAILED;
         }
-        c->deadline_ms = started + settings_uint(c->env.settings, SETTING_CONNECT_TIMEOUT) * 1000u;
+        c->deadline_ms =
+            started + settings_uint(c->env.settings, SETTING_CONNECT_TIMEOUT) * INT64_C(1000);
         c->attempt_started = true;
         const enum connector_status status = try_connect(c);
         if (status != CONNECTOR_FAILED) {

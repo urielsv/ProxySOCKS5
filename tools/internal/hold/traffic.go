@@ -81,7 +81,7 @@ type trafficPoint struct {
 	start, probeStart chan struct{}
 	started, probed   time.Time
 	bytes             []atomic.Uint64
-	sizes             []uint64
+	before            []uint64
 	sinkBytes         uint64
 	sinkOK            bool
 	seconds           float64
@@ -126,7 +126,7 @@ func (t *trafficPoint) measure(ctx context.Context, cfg Config, telemetry *point
 		if cfg.Mode == "bulk-up" {
 			received, t.sinkOK = telemetry.sampleMocks(ctx, &results.SeriesRow{})
 		}
-		begin := t.snapshot()
+		t.before = t.snapshot()
 		t.probed = time.Now()
 		t.until = t.probed.Add(cfg.Sustain)
 		close(t.probeStart)
@@ -134,11 +134,7 @@ func (t *trafficPoint) measure(ctx context.Context, cfg Config, telemetry *point
 			return
 		}
 		t.seconds = time.Since(t.probed).Seconds()
-		t.sizes = t.snapshot()
 		t.stopTransfer()
-		for i := range t.sizes {
-			t.sizes[i] -= begin[i]
-		}
 		if cfg.Mode == "bulk-up" {
 			end, ok := telemetry.sampleMocks(ctx, &results.SeriesRow{})
 			t.sinkOK = t.sinkOK && ok && end >= received
@@ -349,16 +345,20 @@ func (t *trafficPoint) results(cfg Config, n int, row *results.SummaryRow) {
 	if !cfg.bulk() || t.seconds <= 0 {
 		return
 	}
+	// Workers have stopped, so an interrupted write's partial count is visible.
+	sizes := t.snapshot()
 	var total, squares float64
-	for _, size := range t.sizes {
-		total += float64(size)
-		squares += float64(size) * float64(size)
+	for i := range sizes {
+		sizes[i] -= t.before[i]
+		size := float64(sizes[i])
+		total += size
+		squares += size * size
 	}
-	slices.Sort(t.sizes)
-	row.PerSessionMin = uint64(float64(t.sizes[0]) / t.seconds)
-	row.PerSessionP10 = uint64(percentile(t.sizes, 0.1) / t.seconds)
-	row.PerSessionP50 = uint64(percentile(t.sizes, 0.5) / t.seconds)
-	row.PerSessionP90 = uint64(percentile(t.sizes, 0.9) / t.seconds)
+	slices.Sort(sizes)
+	row.PerSessionMin = uint64(float64(sizes[0]) / t.seconds)
+	row.PerSessionP10 = uint64(percentile(sizes, 0.1) / t.seconds)
+	row.PerSessionP50 = uint64(percentile(sizes, 0.5) / t.seconds)
+	row.PerSessionP90 = uint64(percentile(sizes, 0.9) / t.seconds)
 	if squares > 0 {
 		row.JainIndex = min(1, total*total/(float64(n)*squares))
 	}
