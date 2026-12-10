@@ -41,12 +41,12 @@ bin/socks5d -a admin:clave-admin -u alice:clave-alice
 - El rol `user` solo puede autenticarse en SOCKS. El rol `admin` además puede usar el protocolo de administración.
 - La autenticación SOCKS con usuario y contraseña es obligatoria por defecto. Un servidor sin usuarios rechaza todas las sesiones y lo avisa en el registro.
 - La administración escucha solo en loopback por defecto porque el protocolo viaja en texto plano. Si se elige otra dirección, el servidor emite una advertencia.
-- Los destinos de loopback están prohibidos por defecto (ver sección 2.1).
+- Los destinos de loopback están prohibidos por defecto (ver sección 2.2).
 - Se aceptan hasta 1000 sesiones SOCKS simultáneas por defecto (ajuste `max-clients`). Las conexiones que superan el límite se cierran y se cuentan en una métrica.
 
 ## 9.3 Cambiar la configuración en caliente
 
-Con `socks5ctl` se leen y cambian los ajustes de la tabla de la sección 2.2 sin reiniciar. `SETTINGS` muestra todos, `GET <nombre>` uno, y `SET <nombre> <valor>` lo cambia. Cada ajuste se aplica a lo que empieza después del cambio: por ejemplo, un `max-clients` más bajo no corta sesiones abiertas, sino que limita las próximas aceptaciones.
+Con `socks5ctl` se leen y cambian los ajustes de la tabla de la sección 2.3 sin reiniciar. `SETTINGS` muestra todos, `GET <nombre>` uno, y `SET <nombre> <valor>` lo cambia. Cada ajuste se aplica a lo que empieza después del cambio: por ejemplo, un `max-clients` más bajo no corta sesiones abiertas, sino que limita las próximas aceptaciones.
 
 ```sh
 export S5MP_USER=admin S5MP_PASS=clave-admin

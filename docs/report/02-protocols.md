@@ -7,13 +7,29 @@ El trabajo entrega dos programas escritos en C11:
 
 Ambos programas usan un único hilo con sockets no bloqueantes multiplexados: ninguna lectura, escritura, conexión o aceptación espera de forma bloqueante. La única excepción es la resolución de nombres, que corre en un conjunto acotado de hilos auxiliares (ver sección 3).
 
-## 2.1 SOCKS5 tal como lo implementa `socks5d`
+## 2.1 Contexto: qué definen las RFC
+
+Un proxy SOCKS es un intermediario genérico de conexiones: el cliente no se conecta directamente al destino, sino que le pide al proxy que lo haga por él, y a partir de ahí el proxy copia bytes sin interpretarlos. A diferencia de un proxy HTTP, no entiende el protocolo de la aplicación, así que sirve para cualquier servicio TCP (web, correo, SSH). Se usa para salir de una red cerrada por un único punto controlado, para centralizar la autenticación y el registro de quién se conectó a dónde, o para ocultar la dirección del cliente.
+
+El trabajo se apoya en tres documentos de la IETF:
+
+- **RFC 1928 (SOCKS versión 5)** define el protocolo: el saludo en el que cliente y servidor eligen un método de autenticación, el formato del pedido con sus tres comandos (`CONNECT` para abrir una conexión TCP saliente, `BIND` para recibir una conexión entrante y `UDP ASSOCIATE` para retransmitir datagramas UDP), los tres tipos de dirección (IPv4, IPv6 y nombre de dominio) y los códigos de respuesta. No define ningún método de autenticación concreto; los deja a otros documentos.
+- **RFC 1929 (autenticación usuario/contraseña para SOCKS5)** define el método `0x02`: un mensaje con el usuario y la contraseña, cada uno de hasta 255 bytes y en texto plano, y una respuesta de éxito o falla.
+- **RFC 2119** fija el significado de las palabras DEBE, NO DEBE, DEBERÍA y PUEDE, que usan tanto las RFC como el enunciado. Lo que el enunciado marca con PUEDE es opcional; la sección 11.7 explica qué hicimos con cada opción.
+
+El protocolo de administración no tiene una RFC: lo diseñamos nosotros y lo documentamos con el mismo formato (sección 2.3).
+
+## 2.2 SOCKS5 tal como lo implementa `socks5d`
 
 Una sesión SOCKS5 tiene tres etapas antes de empezar a retransmitir datos:
 
 1. **Negociación del método.** El cliente envía la lista de métodos de autenticación que soporta. El servidor elige `0x02` (usuario y contraseña). Solo elige `0x00` (sin autenticación) si un administrador activó la opción `no-auth`, que viene desactivada. Si ningún método ofrecido es aceptable responde `0xFF` y cierra.
 2. **Autenticación (RFC 1929).** El cliente envía usuario y contraseña. El servidor los compara contra su base de usuarios, donde las contraseñas se guardan con un hash SHA-256 con sal y se comparan en tiempo constante.
 3. **Pedido.** El cliente pide un destino. Se soporta solo el comando `CONNECT` (conexión TCP saliente), que es lo que pide el enunciado. `BIND` y `UDP ASSOCIATE` reciben la respuesta `0x07` (comando no soportado). El destino puede ser una dirección IPv4 (`0x01`), un nombre de dominio (`0x03`) o una dirección IPv6 (`0x04`).
+
+**Por qué no `BIND` ni `UDP ASSOCIATE`.** `BIND` sirve para que el destino se conecte de vuelta al cliente, como en FTP activo: el proxy abre un segundo socket de escucha, responde dos veces (una al empezar a escuchar y otra cuando llega la conexión) y debe aceptar solo al par esperado. `UDP ASSOCIATE` retransmite datagramas UDP (DNS, QUIC, juegos) con un encabezado propio por datagrama y una asociación que vive mientras dure la conexión TCP de control; es un segundo motor de retransmisión, con su propia política de fragmentación y sus propias pruebas. El enunciado pide "de mínima" conexiones TCP salientes, que es exactamente `CONNECT`, y los clientes habituales (curl, navegadores) nunca envían los otros dos. Preferimos invertir ese esfuerzo en robustez y rendimiento. Responder `0x07` es la forma que define RFC 1928 para rechazarlos, y el analizador reconoce los tres comandos, de modo que agregarlos más adelante es sumar estados a la máquina de la sesión (sección 5).
+
+**Por qué no GSSAPI.** RFC 1928 dice que una implementación DEBE soportar el método GSSAPI (`0x01`, RFC 1961). El enunciado, que manda sobre la RFC en este trabajo, solo pide usuario y contraseña, y GSSAPI requiere una biblioteca externa (Kerberos) que la cátedra tendría que aprobar. Un cliente que ofrece solo GSSAPI recibe `0xFF` (ningún método aceptable).
 
 Cuando el destino es un nombre, el servidor lo resuelve y prueba las direcciones obtenidas de a una, en el orden que devuelve el sistema, con un plazo de 5 segundos por intento. Si alguna funciona usa esa; si fallan todas, informa la falla más útil (por ejemplo `0x05`, conexión rechazada, si algún host contestó).
 
@@ -43,7 +59,7 @@ Cada sesión que llega a la etapa de pedido deja un registro de acceso, y cada a
 2026-12-04T15:02:11Z alice 192.0.2.7:51544 example.org:443 93.184.215.14:443 0x00 1532 48211 2.413
 ```
 
-## 2.2 Protocolo de administración S5MP/1
+## 2.3 Protocolo de administración S5MP/1
 
 S5MP es un protocolo de texto sobre TCP al estilo de POP3. Elegimos texto porque se puede probar a mano con `nc` o `telnet`, lo que también ayuda en la demostración. La definición completa, con la gramática y todos los casos de borde, está en el archivo `docs/rfc/s5mp-v1.md` del repositorio; aquí se describe lo necesario para usarlo.
 
@@ -131,11 +147,11 @@ S: +OK bye
 
 **Seguridad.** Todo viaja en texto plano, incluida la contraseña de `LOGIN`. Por eso el servidor escucha solo en loopback por defecto y avisa en el registro si se lo configura en otra dirección. Las entradas se validan antes de aplicar cualquier cambio, de modo que no se pueden inyectar saltos de línea en los registros ni en las respuestas.
 
-## 2.3 Cliente `socks5ctl`
+## 2.4 Cliente `socks5ctl`
 
 `socks5ctl` une sus argumentos en una línea de comando, se conecta, se autentica, envía el comando, imprime la respuesta y cierra. Las credenciales se toman de las variables de entorno `S5MP_USER` y `S5MP_PASS`, para que no queden en el historial de la terminal, o de `-u usuario:contraseña`. Con `-w <segundos>` queda en modo monitor e imprime `METRICS` periódicamente hasta recibir Ctrl-C. El cliente usa el mismo motor no bloqueante que el servidor y cada paso de red tiene un plazo de 10 s. Termina con código 0 si la respuesta fue `+OK`, 1 si fue `-ERR`, 2 ante un error de uso y 3 ante un error de conexión o de protocolo.
 
-## 2.4 Diagramas
+## 2.5 Diagramas
 
 Los diagramas siguientes muestran los mismos flujos de forma gráfica. Sus etiquetas están en inglés, igual que el código fuente.
 

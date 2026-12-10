@@ -24,6 +24,10 @@ Lo resolvimos con analizadores que procesan un flujo de bytes y guardan su estad
 
 Evaluamos escribir nuestro propio cliente DNS no bloqueante, pero implica el formato de mensajes DNS, `/etc/hosts`, dominios de búsqueda, reintentos y respaldo por TCP: un proyecto en sí mismo. Usar una biblioteca como c-ares requería aprobación de la cátedra. Elegimos un conjunto fijo de hilos que solo resuelven nombres. Los pedidos entran a una cola acotada; si está llena, el cliente recibe `0x01`. Los resultados vuelven al hilo principal por una cola y lo despiertan escribiendo en un *pipe*. Cada pedido lleva una marca de cancelación para que una sesión que se cerró mientras esperaba nunca reciba su resultado.
 
+Los números concretos: 16 hilos de resolución y una cola de 1024 pedidos en espera, reservados al iniciar el servidor, así que la memoria del resolvedor no crece con la carga. Si 16 servidores DNS lentos ocupan todos los hilos, los pedidos siguientes esperan en la cola, y cada sesión sigue vigilada por su propio plazo de resolución (5 s), que vence en el hilo principal aunque el hilo de resolución siga bloqueado. Cuando llega el resultado de un pedido cancelado, el hilo principal lo descarta y libera la memoria que devolvió `getaddrinfo()`.
+
+**El servidor no guarda resultados de DNS.** Cada pedido con nombre llama a `getaddrinfo()` de nuevo. Un caché propio obligaría a respetar el TTL de cada registro, que `getaddrinfo()` no informa, y podría mandar clientes a una dirección vieja. El sistema operativo ya mantiene su propio caché (en macOS `mDNSResponder`, en Linux `systemd-resolved` o `nscd` si están activos), que es el lugar correcto para hacerlo. Si un nombre devuelve varias direcciones, la sesión las prueba de a una en el orden del sistema; el orden lo decide la política de RFC 6724, que suele preferir IPv6.
+
 ## 3.4 Cerrar sin perder la respuesta de error
 
 Si el servidor cierra el socket inmediatamente después de enviar una respuesta de error y todavía hay datos del cliente sin leer, el sistema envía un *reset* y el cliente puede perder la respuesta. Implementamos un cierre diferido: el servidor envía la respuesta, cierra su lado de escritura, descarta lo que siga llegando y cierra cuando el cliente cierra o a los 10 s.
@@ -43,6 +47,20 @@ El registro de accesos se escribe por la salida estándar. Si las sesiones llama
 ## 3.8 Medir sin engañarse
 
 Las pruebas de estrés iniciales confundían límites del sistema operativo con límites del proxy. Por ejemplo, en macOS la cola de `listen` por defecto (128) descarta conexiones en ráfaga, y los puertos locales se agotan porque las conexiones cerradas los retienen 30 s. Por eso el generador de carga mide cada punto también sin proxy, marca como inválidos los puntos donde el propio generador o el sistema son el cuello de botella, y anota la causa de cada falla (sección 7).
+
+## 3.9 Muchas conexiones a la vez: colas y límites
+
+El servidor no tiene una cola propia de clientes en espera: o atiende una conexión o la rechaza. La única cola es la del sistema operativo. Las conexiones que completaron el saludo TCP pero que el servidor todavía no aceptó esperan en la cola de `listen`, que pedimos del tamaño máximo que permite el sistema (`SOMAXCONN`; 4096 en Linux moderno, 128 en macOS por defecto). Si esa cola se llena, el sistema descarta o rechaza los intentos nuevos y el cliente reintenta por su cuenta.
+
+Cada vez que el socket de escucha está listo, el servidor acepta hasta 64 conexiones seguidas y vuelve al selector, para que una ráfaga de conexiones nuevas no demore a las sesiones que ya están retransmitiendo. Con cada conexión aceptada pueden pasar tres cosas:
+
+- **Hay lugar.** Si las sesiones abiertas son menos que `max-clients` (1000 por defecto), empieza una sesión nueva.
+- **Se alcanzó `max-clients`.** La conexión se acepta y se cierra enseguida, sin responder nada en SOCKS (todavía no se sabe qué pidió el cliente), y se suma a la métrica `sessions_rejected_max_clients`. Aceptarla y cerrarla es mejor que dejarla en la cola de `listen`: el cliente se entera de inmediato en lugar de esperar su propio plazo, y la cola no se llena de conexiones que no se van a atender. Las sesiones abiertas no se ven afectadas; la prueba A1 lo verifica (sección 7.4).
+- **No quedan descriptores.** Si `accept()` falla por falta de descriptores (`EMFILE` o `ENFILE`), el servidor deja de escuchar durante un segundo y vuelve a intentar, en vez de girar en el bucle con un socket que siempre está listo. Para que esto no ocurra con la carga configurada, al iniciar sube el límite de descriptores del proceso (`RLIMIT_NOFILE`) a 2 × `max-clients` + 64: dos por sesión (cliente y destino) y un margen para escuchas, *pipes* y administración.
+
+La administración tiene su propio límite de 32 sesiones; la conexión número 33 se cierra sin saludo. Así un cliente SOCKS no puede dejar sin acceso al administrador ni al revés, porque cada uno tiene su propio presupuesto.
+
+La memoria también está acotada: cada sesión SOCKS reserva dos *buffers* de `io-buffer-size` bytes (4096 por defecto), así que 1000 sesiones usan unos 8 MiB de *buffers*. Bajar `max-clients` en caliente no corta sesiones abiertas: solo limita las aceptaciones siguientes.
 
 ![Un hilo de selector y el conjunto de hilos de resolución](../diagrams/export/event-loop.png){width=95%}
 

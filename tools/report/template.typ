@@ -5,6 +5,8 @@
 #set terms(hanging-indent: 1.5em)
 #set table(inset: 6pt)
 #show table: set block(breakable: true)
+// pandoc wraps every table in a figure, and figures do not break across pages by default.
+#show figure.where(kind: table): set block(breakable: true)
 
 #show figure.where(kind: table): set figure.caption(position: top)
 #show figure.where(kind: image): set figure.caption(position: bottom)
