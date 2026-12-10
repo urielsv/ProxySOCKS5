@@ -17,6 +17,7 @@ import (
 
 type pointTelemetry struct {
 	generator, windowCPU *hostinfo.CPUSampler
+	mockMu               sync.Mutex
 	mockAddrs            []string
 	mockArea             []float64
 	mockOK               bool
@@ -40,9 +41,8 @@ func newPointTelemetry(ctx context.Context, cfg Config) *pointTelemetry {
 		mockAddrs: cfg.MockStats, mockArea: make([]float64, len(cfg.MockStats)),
 		pid: cfg.ProxyPID,
 	}
-	t.mockOK = t.pollMocks(ctx, 0, &results.SeriesRow{})
-	t.start = time.Now()
-	t.last = t.start
+	t.mockOK = true
+	t.sampleMocks(ctx, &results.SeriesRow{})
 	t.generator.MaxBusyPct()
 	t.windowCPU.MaxBusyPct()
 	t.proxy = hostinfo.SampleProc("", t.pid, nil)
@@ -54,7 +54,7 @@ func newPointTelemetry(ctx context.Context, cfg Config) *pointTelemetry {
 	return t
 }
 
-func (t *pointTelemetry) sample(ctx context.Context, now time.Time, row *results.SeriesRow) {
+func (t *pointTelemetry) sample(ctx context.Context, row *results.SeriesRow) {
 	row.GenCore, row.GenCoreOK = t.generator.BusyPct()
 
 	t.proxy = hostinfo.SampleProc("", t.pid, &t.proxy)
@@ -68,57 +68,84 @@ func (t *pointTelemetry) sample(ctx context.Context, now time.Time, row *results
 	t.nearFDLimit = t.nearFDLimit || (t.proxy.FDsOK && t.fdLimit > 0 && float64(t.proxy.FDs) >= 0.95*float64(t.fdLimit))
 	t.busyProxy = t.busyProxy || (t.proxy.CPUOK && t.proxy.CPUPct >= 95)
 	t.memory = t.memory || t.proxy.Missing || (t.proxy.RSSOK && t.startRSS > 0 && float64(t.proxy.RSS) > 1.5*float64(t.startRSS))
-	if !t.pollMocks(ctx, now.Sub(t.last).Seconds(), row) {
-		t.mockOK = false
-	}
-	t.last = now
+	t.sampleMocks(ctx, row)
 }
 
-func (t *pointTelemetry) pollMocks(ctx context.Context, seconds float64, row *results.SeriesRow) bool {
-	type reading struct {
-		value float64
-		ok    bool
-	}
-	readings := make([]reading, len(t.mockAddrs))
+type mockReading struct {
+	core   float64
+	coreOK bool
+	sink   uint64
+	sinkOK bool
+}
+
+func (t *pointTelemetry) sampleMocks(ctx context.Context, row *results.SeriesRow) (uint64, bool) {
+	// Every stats read resets the mock's CPU baseline. Share polling with
+	// the bulk-up window boundaries so those reads also count for P7.
+	t.mockMu.Lock()
+	defer t.mockMu.Unlock()
+	at := time.Now()
+	readings := make([]mockReading, len(t.mockAddrs))
 	var wg sync.WaitGroup
 	for i, addr := range t.mockAddrs {
 		wg.Add(1)
-		go func(i int, addr string) {
+		go func() {
 			defer wg.Done()
-			readings[i].value, readings[i].ok = mockCPU(ctx, addr)
-		}(i, addr)
+			stats := mockStats(ctx, addr)
+			core, coreErr := strconv.ParseFloat(stats["core_max_pct"], 64)
+			sink, sinkErr := strconv.ParseUint(stats["sink_bytes_in"], 10, 64)
+			readings[i] = mockReading{core, coreErr == nil && core >= 0 && !math.IsInf(core, 0), sink, sinkErr == nil}
+		}()
 	}
 	wg.Wait()
-	for i, sample := range readings {
-		if !sample.ok {
-			return false
-		}
-		t.mockArea[i] += sample.value * seconds
-		row.MockCore = math.Max(row.MockCore, sample.value)
+	var seconds float64
+	if t.start.IsZero() {
+		t.start = at
+	} else {
+		seconds = at.Sub(t.last).Seconds()
 	}
-	row.MockCoreOK = len(readings) != 0
-	return row.MockCoreOK
+	t.last = at
+	row.MockCoreOK = len(readings) > 0
+	sinkOK := row.MockCoreOK
+	var sink uint64
+	for i, sample := range readings {
+		if sample.coreOK {
+			t.mockArea[i] += sample.core * seconds
+			row.MockCore = math.Max(row.MockCore, sample.core)
+		} else {
+			row.MockCoreOK = false
+		}
+		if !sample.sinkOK || sample.sink > math.MaxUint64-sink {
+			sinkOK = false
+		} else {
+			sink += sample.sink
+		}
+	}
+	t.mockOK = t.mockOK && row.MockCoreOK
+	return sink, sinkOK
 }
 
-func mockCPU(ctx context.Context, addr string) (float64, bool) {
+func mockStats(ctx context.Context, addr string) map[string]string {
 	dialer := net.Dialer{Timeout: 250 * time.Millisecond}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return 0, false
+		return nil
 	}
 	defer conn.Close()
 	if err := conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
-		return 0, false
+		return nil
 	}
+	stats := make(map[string]string)
 	scanner := bufio.NewScanner(io.LimitReader(conn, 4096))
 	for scanner.Scan() {
 		name, raw, ok := strings.Cut(scanner.Text(), " ")
-		if ok && name == "core_max_pct" {
-			value, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-			return value, err == nil && value >= 0 && !math.IsInf(value, 0)
+		if ok {
+			stats[name] = strings.TrimSpace(raw)
 		}
 	}
-	return 0, false
+	if scanner.Err() != nil {
+		return nil
+	}
+	return stats
 }
 
 func (t *pointTelemetry) validity(coreMax float64) string {

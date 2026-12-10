@@ -41,13 +41,16 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 
 const usage = `usage:
   loadgen probe -proxy HOST:PORT -dest HOST:PORT [-atyp 1|3|4] [-expect 0x00] [-timeout 15s]
-  loadgen run -mode hold -proxy HOST:PORT | -direct -dest HOST:PORT -out DIR
+  loadgen run -mode hold|bulk-down|bulk-up|rr|churn -proxy HOST:PORT | -direct -dest HOST:PORT -out DIR
               [-target N] [-step N] [-open-rate R] [-step-hold 30s] [-continue]
               [-expect-cap N] [-payload 64] [-interval 10s] [-duration 0s|inf]
               [-test NAME] [-variant NAME] [-reps N] [-reference FILE]
               [-proxy-pid PID] [-mock-stats HOST:PORT[,HOST:PORT...]]
               [-core-max 80] [-ref-ratio 1.5]
               [-handshake-p99 1s] [-echo-p99 100ms] [-lag-p99 10ms]
+              bulk: -sessions N[,N...] -probe HOST:PORT -open-rate R [-warmup 10s] [-sustain 60s] [-verify]
+              rr: -sessions N[,N...] -size S -rate-per-session R -open-rate R [-sustain 60s]
+              churn: -rates R[,R...] [-per-rate 10s]
   loadgen env [-out FILE] [-proxy-pid PID] [-gen-pid PID] [-mock-pid PID]
               [-settings FILE] [-profile NAME] [-topology NAME] [-override LIST]
 

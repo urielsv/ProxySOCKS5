@@ -18,13 +18,13 @@ import (
 	"github.com/urielsv/ProxySOCKS5/tools/internal/hostinfo"
 )
 
-func TestRunUsageAndUnimplementedModes(t *testing.T) {
+func TestRunUsageAndInvalidArguments(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"run"}, &stdout, &stderr, envPass); code != 3 {
 		t.Fatalf("code %d", code)
 	}
 	stderr.Reset()
-	if code := run([]string{"run", "-mode", "churn"}, &stdout, &stderr, envPass); code != 3 || !strings.Contains(stderr.String(), "not implemented") {
+	if code := run([]string{"run", "-mode", "churn"}, &stdout, &stderr, envPass); code != 3 || !strings.Contains(stderr.String(), "exactly one of") {
 		t.Fatalf("churn code %d stderr %s", code, stderr.String())
 	}
 	stderr.Reset()
