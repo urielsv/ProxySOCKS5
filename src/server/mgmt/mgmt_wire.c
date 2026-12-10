@@ -21,8 +21,8 @@ static bool append_bytes(buffer *out, const char *bytes, size_t len) {
 
 bool mgmt_wire_greeting(buffer *out) {
     char line[64];
-    int len = snprintf(line, sizeof line, "+OK %s %s ready\r\n", S5MP_VERSION_TOKEN,
-                       PROJECT_VERSION);
+    int len =
+        snprintf(line, sizeof line, "+OK %s %s ready\r\n", S5MP_VERSION_TOKEN, PROJECT_VERSION);
     if (len < 0 || (size_t)len >= sizeof line) {
         return false;
     }

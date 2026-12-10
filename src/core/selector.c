@@ -117,7 +117,7 @@ static void update_interest(fd_selector s, int fd, struct slot *slot, fd_interes
     slot->interest = interest;
     s->pfds[slot->index].fd = interest == OP_NOOP ? -1 : fd;
     s->pfds[slot->index].events =
-        (interest & OP_READ ? POLLIN : 0) | (interest & OP_WRITE ? POLLOUT : 0);
+        (short)((interest & OP_READ ? POLLIN : 0) | (interest & OP_WRITE ? POLLOUT : 0));
 }
 
 static void compact(fd_selector s) {
@@ -450,6 +450,8 @@ selector_status selector_select(fd_selector s) {
     for (size_t i = 0; i < length && !s->destroy_requested; i++) {
         dispatch(s, s->ids[i], s->pfds[i].revents);
     }
+    /* depth > 0 here, so no callback can release s; selector_destroy only defers. */
+    // NOLINTNEXTLINE(clang-analyzer-unix.Malloc)
     for (size_t i = 0; i < length && !s->destroy_requested; i++) {
         dispatch_timeout(s, s->ids[i], now);
     }
@@ -505,7 +507,7 @@ selector_status selector_notify_block(fd_selector s, selector_id id) {
     return SELECTOR_SUCCESS;
 }
 
-size_t selector_count(const fd_selector s) {
+size_t selector_count(fd_selector s) {
     return s == NULL ? 0 : s->count;
 }
 

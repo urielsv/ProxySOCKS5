@@ -171,7 +171,8 @@ static unsigned submit_name(struct socks5_session *s, const char *name, uint16_t
     }
     s->job_pending = true;
     s->resolve_started = now;
-    s->deadline = now + settings_uint(s->deps.access->settings, SETTING_RESOLVE_TIMEOUT) * 1000u;
+    s->deadline =
+        now + (int64_t)settings_uint(s->deps.access->settings, SETTING_RESOLVE_TIMEOUT) * 1000;
     return RESOLVING;
 }
 
@@ -610,7 +611,8 @@ static void session_close_fd(struct selector_key *key) {
         /* The connector can close a registration before returning to us. */
         return;
     }
-    release(s);
+    /* This descriptor's own reference keeps s alive through socks5_session_end. */
+    release(s); // NOLINT(clang-analyzer-unix.Malloc)
 }
 
 static const fd_handler session_handler = {

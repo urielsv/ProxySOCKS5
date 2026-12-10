@@ -266,8 +266,7 @@ END_TEST
 static int target_listener(struct sockaddr_in *address) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     ck_assert_int_ge(fd, 0);
-    *address =
-        (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(0x7f000001)};
+    *address = (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(0x7f000001)};
     ck_assert_int_eq(bind(fd, (const struct sockaddr *)address, sizeof(*address)), 0);
     ck_assert_int_eq(listen(fd, 1), 0);
     ck_assert_int_eq(selector_fd_set_nio(fd), 0);

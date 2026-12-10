@@ -11,8 +11,8 @@
 
 struct mgmt_authlimit_slot {
     bool used;
-    uint8_t family; /* AF_INET or AF_INET6 */
-    uint8_t addr[16]; /* IPv4-mapped IPv6 stored as IPv4 */
+    uint8_t family;      /* AF_INET or AF_INET6 */
+    uint8_t addr[16];    /* IPv4-mapped IPv6 stored as IPv4 */
     uint8_t count, head; /* ring of failure times */
     uint64_t fail_ms[MGMT_AUTHLIMIT_HISTORY];
 };

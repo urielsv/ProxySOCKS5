@@ -122,15 +122,15 @@ static void noop_revoke(struct access_session *session) {
 START_TEST(user_lists_stay_sorted_when_the_store_changes_mid_walk) {
     struct env env;
     env_init(&env);
-    ck_assert_int_eq(users_add(env.users, (const uint8_t *)".ada", 4, (const uint8_t *)"pw", 2,
-                               USER_ROLE_USER),
-                     USERS_OK);
-    ck_assert_int_eq(users_add(env.users, (const uint8_t *)"ada", 3, (const uint8_t *)"pw", 2,
-                               USER_ROLE_ADMIN),
-                     USERS_OK);
-    ck_assert_int_eq(users_add(env.users, (const uint8_t *)"bob", 3, (const uint8_t *)"pw", 2,
-                               USER_ROLE_USER),
-                     USERS_OK);
+    ck_assert_int_eq(
+        users_add(env.users, (const uint8_t *)".ada", 4, (const uint8_t *)"pw", 2, USER_ROLE_USER),
+        USERS_OK);
+    ck_assert_int_eq(
+        users_add(env.users, (const uint8_t *)"ada", 3, (const uint8_t *)"pw", 2, USER_ROLE_ADMIN),
+        USERS_OK);
+    ck_assert_int_eq(
+        users_add(env.users, (const uint8_t *)"bob", 3, (const uint8_t *)"pw", 2, USER_ROLE_USER),
+        USERS_OK);
     struct users_entry *bob =
         users_authenticate(env.users, (const uint8_t *)"bob", 3, (const uint8_t *)"pw", 2);
     struct access_session socks = {.kind = ACCESS_SESSION_SOCKS, .revoke = noop_revoke};
@@ -149,9 +149,9 @@ START_TEST(user_lists_stay_sorted_when_the_store_changes_mid_walk) {
     ck_assert_str_eq(line, "ada admin 0");
     ck_assert(!next_line(&users, &env.ctx, line, sizeof line));
 
-    ck_assert_int_eq(users_add(env.users, (const uint8_t *)"bob", 3, (const uint8_t *)"pw", 2,
-                               USER_ROLE_USER),
-                     USERS_OK);
+    ck_assert_int_eq(
+        users_add(env.users, (const uint8_t *)"bob", 3, (const uint8_t *)"pw", 2, USER_ROLE_USER),
+        USERS_OK);
     bob = users_authenticate(env.users, (const uint8_t *)"bob", 3, (const uint8_t *)"pw", 2);
     memset(&socks, 0, sizeof socks);
     socks.kind = ACCESS_SESSION_SOCKS;

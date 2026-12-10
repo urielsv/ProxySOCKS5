@@ -257,7 +257,8 @@ START_TEST(drain_writes_one_chunk_per_callback) {
     ck_assert_ptr_nonnull(s);
     ck_assert_uint_gt(line_len, 0);
     ck_assert_int_eq(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
-    ck_assert_int_eq(setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof send_buffer), 0);
+    ck_assert_int_eq(setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof send_buffer),
+                     0);
     int actual = 0;
     socklen_t actual_len = sizeof actual;
     ck_assert_int_eq(getsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &actual, &actual_len), 0);
@@ -325,10 +326,12 @@ START_TEST(drain_resumes_a_partial_write_and_keeps_drained_records) {
     ck_assert_ptr_nonnull(log);
     ck_assert_ptr_nonnull(s);
     ck_assert_int_eq(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
-    ck_assert_int_eq(setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof send_buffer), 0);
+    ck_assert_int_eq(setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof send_buffer),
+                     0);
     ck_assert_int_eq(selector_fd_set_nio(fds[1]), 0);
     ck_assert_int_eq(accesslog_attach(log, s, fds[0]), 0);
-    ck_assert_int_eq(selector_register(s, fds[1], &reader, OP_READ, &capture, NULL), SELECTOR_SUCCESS);
+    ck_assert_int_eq(selector_register(s, fds[1], &reader, OP_READ, &capture, NULL),
+                     SELECTOR_SUCCESS);
 
     for (uint64_t n = 0; n < 4; n++) {
         const struct access_record record = record_at(n);
