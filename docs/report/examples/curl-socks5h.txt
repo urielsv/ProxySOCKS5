@@ -1,0 +1,4 @@
+$ curl --disable --silent --show-error --fail --max-time 10 --noproxy '' \
+  --socks5-hostname 127.0.0.1:1080 --proxy-user demo-user:demo-user-pass \
+  http://localhost:8000/
+Hello from the SOCKS5 demo.

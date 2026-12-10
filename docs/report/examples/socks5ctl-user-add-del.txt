@@ -1,0 +1,4 @@
+$ bin/socks5ctl USER ADD visitor user demo-visitor-pass
+
+$ bin/socks5ctl USER DEL visitor
+closed 0 sessions

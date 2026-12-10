@@ -1,0 +1,4 @@
+$ bin/socks5ctl GET max-clients
+1000
+$ bin/socks5ctl SET max-clients 256
+max-clients 256

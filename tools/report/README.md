@@ -24,3 +24,11 @@ The install script checks the archive against `toolchain.env` and unpacks into `
 ## Runners
 
 `make report` picks `pinned` when that directory exists, otherwise `docker` with the image digest in `toolchain.env`. `REPORT_RUNNER=path` uses whatever `pandoc` and `typst` are on `PATH` and warns when they are not the pinned pair. The PDF is replaced only after a successful render. A second render of the same sources is byte-identical: the creation date is the `date` field of `docs/report/metadata.yaml` at 00:00 UTC.
+
+## Capture the demo
+
+Build the binaries with `make`, then run `sh tools/report/capture-examples.sh`
+with Python 3 and curl available. It starts the proxy and a temporary HTTP
+server on loopback, so ports 1080, 8080, 8000 and 8001 must be free. The demo
+sets its own credentials and produces the nine transcripts under
+`docs/report/examples/`. Run `make report` afterward to include the new captures.

@@ -1,0 +1,3 @@
+$ bin/socks5ctl USERS
+demo-admin admin 0
+demo-user user 0
