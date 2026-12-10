@@ -2,7 +2,7 @@
 meta pandoc 3.14
 meta runner pinned
 meta typst 0.15.1
-out acf576c8307e44ef50e5a6ddf360e9dc57607bda403c18638c9f73ecd9c773de docs/report/report.pdf
+out e9c799b48d4553796579deed7a1cfa9265a635f06137c403cabcbd23cdac89c2 docs/report/report.pdf
 in 768164182e8238ab84da717a03ec6f1f74f174e75586f1e97d28e770f00c359a docs/diagrams/export/architecture-layers.png
 in d68697bbee434b15b01b6c5befb230515038b1487e7652d8e9bda202f6513bc7 docs/diagrams/export/connect-request-sequence.png
 in 3bb67354173bfb75552da2e0e6f699c92dbf5778c5a911ac35b1a84c5802019d docs/diagrams/export/event-loop-layers.png
@@ -36,7 +36,7 @@ in 5b66cb54ab180d359dc7c5415d43bd66b12cac88480dcfea611bae199e3ef5b5 docs/report/
 in 6408e1d38b36e79067354a7439535341d89e18cf7074d9423301f0922dbbf84f docs/report/examples/socks5ctl-user-add-del.txt
 in 190741d8ef96358d4de53c32059e323787fa35c247e680f8763880f762478429 docs/report/examples/socks5ctl-users.txt
 in 1811101c23dda5ab76eb19c9a9096783ac972041203318fd34b2bd4ecb7fbbae docs/report/examples/socks5ctl-watch.txt
-in ad7531afdd28042982c9aa9599ca70de18c12e85fa5f124b1216aa21c3d84c3e docs/report/metadata.yaml
+in 405c00e2932e0acc0ec89b8618c707498900e3a01729ef1754a6d4613a91312a docs/report/metadata.yaml
 in e9452d686d5aa1f2d1b50564a5a7ab2970e1324ddb0e2da828455b84b2e9967b docs/report/stress/max-sessions.png
 in d510028ceb4507f93b2ba18e9a87a853bd5796b8700073350aadd94c0b3e0d1f docs/report/stress/results.md
 in 7418a16703075898c052bb34dbdaf898175f8601c8154a6c96860f3c2093a0be docs/report/stress/throughput.png
