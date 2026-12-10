@@ -160,3 +160,57 @@ func TestRampDownEndsWhenThePeerIgnoresFIN(t *testing.T) {
 		t.Fatalf("row %v", row)
 	}
 }
+
+// 0006 criterion 34: rest at least the minimum, then until TIME-WAIT is within 1 % of its baseline.
+func TestRestWaitsForTimeWaitToDrain(t *testing.T) {
+	cases := []struct {
+		name    string
+		counts  []int
+		ok      bool
+		minimum time.Duration
+		want    time.Duration
+	}{
+		{"drained at once", []int{100}, true, 5 * time.Second, 5 * time.Second},
+		{"drains after three polls", []int{900, 500, 200, 101}, true, 5 * time.Second, 8 * time.Second},
+		{"never drains", []int{5000}, true, 5 * time.Second, 120 * time.Second},
+		{"platform without a count", []int{0}, false, 5 * time.Second, 5 * time.Second},
+		{"small baseline allows one socket", []int{1}, true, 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var slept time.Duration
+			polls := 0
+			sample := func() (int, bool) {
+				n := tc.counts[min(polls, len(tc.counts)-1)]
+				polls++
+				return n, tc.ok
+			}
+			sleep := func(_ context.Context, d time.Duration) bool {
+				slept += d
+				return true
+			}
+			baseline := 100
+			if tc.name == "small baseline allows one socket" {
+				baseline = 0
+			}
+			restUntilDrained(context.Background(), tc.minimum, baseline, sample, sleep)
+			if slept != tc.want {
+				t.Fatalf("slept %v, want %v", slept, tc.want)
+			}
+		})
+	}
+}
+
+func TestRestStopsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	sleep := func(ctx context.Context, d time.Duration) bool {
+		calls++
+		return ctx.Err() == nil
+	}
+	restUntilDrained(ctx, 5*time.Second, 0, func() (int, bool) { return 5000, true }, sleep)
+	if calls != 1 {
+		t.Fatalf("sleep called %d times after cancel", calls)
+	}
+}
