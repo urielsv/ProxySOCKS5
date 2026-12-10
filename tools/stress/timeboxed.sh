@@ -30,5 +30,7 @@ step B-bulk-down GRID=1,10,100,1000 GRID_EXTRA=3000 HEADLINE=0 WARMUP=1s SUSTAIN
     MAX_SESSIONS=3000 REST=8s LEVEL_REST=8s LOADGEN_FLAGS="-lag-p99 50ms"
 step B-bulk-up GRID=1,10,100,1000 GRID_EXTRA=3000 HEADLINE=0 WARMUP=1s SUSTAIN=4s \
     MAX_SESSIONS=3000 REST=8s LEVEL_REST=8s LOADGEN_FLAGS="-lag-p99 50ms"
-step B-rr GRID=1000 SIZES=64,16384 FRACTIONS="0.5 0.8 1.0" HEADLINE=0 WARMUP=2s SUSTAIN=5s \
-    LOADGEN_FLAGS="-lag-p99 50ms"
+# B-rr offers a fixed 1000 MiB/s, the proxied B-bulk-down goodput at N = 10 to 3000: on one unpinned
+# host those bulk points are invalid (generator CPU), so run.sh finds no capacity to derive it from.
+step B-rr GRID=100,1000 SIZES=16384 FRACTIONS="0.5 0.8 1.0" HEADLINE=0 WARMUP=2s SUSTAIN=5s \
+    RR_CAPACITY=1000 LOADGEN_FLAGS="-lag-p99 50ms"
