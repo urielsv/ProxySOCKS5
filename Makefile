@@ -83,7 +83,7 @@ TEST_BINS := $(patsubst tests/%.c,$(B)/tests/%,$(TEST_SRCS))
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 .PHONY: all hooks test conformance stress-smoke clean check-dep release debug asan tsan profile lint format \
-        format-check FORCE
+        format-check report FORCE
 
 all: hooks bin/socks5d bin/socks5ctl
 
@@ -189,6 +189,9 @@ conformance: all
 stress-smoke: all
 	SOCKS5D="$(abspath $(B)/bin/socks5d)" SOCKS5CTL="$(abspath $(B)/bin/socks5ctl)" \
 		PROFILE="$(PROFILE)" PYTHON="$(PYTHON)" sh tools/stress/smoke.sh
+
+report:
+	sh tools/report/build.sh
 
 clean:
 	rm -rf build bin

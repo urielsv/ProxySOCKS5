@@ -1,0 +1,3 @@
+# Picture
+
+![dot](dot.png)
