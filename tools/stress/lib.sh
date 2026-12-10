@@ -220,8 +220,9 @@ stress_loadgen() {
     pass_label=$1
     shift
     status=0
+    # shellcheck disable=SC2086 # LOADGEN_FLAGS holds whole flags.
     stress_pinned "$GEN_CPUS" env GOMAXPROCS="$GOMAXPROCS" "$LOADGEN" run -out "$RUN_DIR" \
-        -mock-stats "$STATS_ADDR" -rest "${REST:-5s}" -level-rest "${LEVEL_REST:-5s}" "$@" || status=$?
+        -mock-stats "$STATS_ADDR" -rest "${REST:-5s}" -level-rest "${LEVEL_REST:-5s}" ${LOADGEN_FLAGS:-} "$@" || status=$?
     STRESS_LOADGEN_STATUSES="$STRESS_LOADGEN_STATUSES
 - \`$pass_label\`: exit $status"
     # Each pass rewrites params.json; keep every pass's copy next to it.
