@@ -182,7 +182,7 @@ loadgen run   -mode hold|bulk-down|bulk-up|rr|churn  -proxy HOST:PORT | -direct
               hold:  -target N -step N -open-rate R -step-hold 30s -continue -expect-cap N
                      -payload 64 -interval 10s -duration 0 (0 = steps; >0 = one level for that long; lab uses -duration inf)
               bulk:  -sessions 1,2,5,... -warmup 10s -sustain 60s -open-rate R -probe HOST:PORT -verify
-              rr:    -sessions ... -size S -rate-per-session X
+              rr:    -sessions ... -size S -rate-per-session X -open-rate R -sustain 60s
               churn: -rates 50,100,200,... -per-rate 10s
               thresholds: -handshake-p99 1s -echo-p99 100ms -lag-p99 10ms -core-max 80 -ref-ratio 1.5
 loadgen probe -proxy HOST:PORT -dest HOST:PORT [-atyp 1|3|4] [-expect 0x00] [-timeout 15s]
@@ -201,6 +201,8 @@ scheduled ──dial──▶ connected ──greeting──▶ method ──aut
      └─ fail_connect ◀─┴─ rejected_by_cap     └─ fail_method  └─ fail_auth       ├─ fail_reply_xx (before)
                                                                                  └─ closed_unexpected / payload_mismatch (after)
 ```
+
+Bulk-up uses the mocks' `sink_bytes_in` counter for aggregate goodput so bytes from the echo probe are excluded, even when both listeners share a process. Its per-session distribution uses the bytes written by each generator connection.
 
 Counters are per point, `atomic.Uint64`. Per-session byte counts (bulk) are an `[]atomic.Uint64` indexed by session number, snapshotted at the start and end of the sustain window for the per-session distribution and Jain's index.
 

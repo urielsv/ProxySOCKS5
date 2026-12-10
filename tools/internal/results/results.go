@@ -24,6 +24,13 @@ func RunID(now time.Time, test, shortCommit string) string {
 
 // Params is the reproducible input of a run. It has no password field.
 type Params struct {
+	Levels          []int    `json:"levels,omitempty"`
+	RRRate          float64  `json:"rate_per_session,omitempty"`
+	Warmup          float64  `json:"warmup_s,omitempty"`
+	Sustain         float64  `json:"sustain_s,omitempty"`
+	PerRate         float64  `json:"per_rate_s,omitempty"`
+	Probe           string   `json:"probe,omitempty"`
+	Verify          bool     `json:"verify,omitempty"`
 	Test            string   `json:"test"`
 	Variant         string   `json:"variant"`
 	Mode            string   `json:"mode"`
@@ -52,19 +59,22 @@ type Params struct {
 // SummaryRow is one load point. PayloadMismatch sits immediately after
 // ClosedUnexpected; the columns before that are the counts the report reads.
 type SummaryRow struct {
-	RunID, Point, Test, Variant, Workload, Notes string
-	Rep                                          int
-	Proxied, Pass, Valid                         bool
-	Payload, SessionsTarget                      int
-	Scheduled, Established, Rejected             uint64
-	FailConnect, FailMethod, FailAuth, FailOther uint64
-	FailReply                                    [8]uint64
-	ClosedUnexpected, PayloadMismatch            uint64
-	HandshakeP50, HandshakeP99, HandshakeMax     uint64
-	EchoP50, EchoP99, EchoMax                    uint64
-	LagP99                                       uint64
-	Goodput, ReferenceGoodput                    uint64
-	ReferenceRatio                               float64
+	RunID, Point, Test, Variant, Workload, Notes               string
+	Rep                                                        int
+	Proxied, Pass, Valid                                       bool
+	Payload, SessionsTarget                                    int
+	Scheduled, Established, Rejected                           uint64
+	FailConnect, FailMethod, FailAuth, FailOther               uint64
+	FailReply                                                  [8]uint64
+	ClosedUnexpected, PayloadMismatch                          uint64
+	HandshakeP50, HandshakeP99, HandshakeMax                   uint64
+	EchoP50, EchoP99, EchoMax                                  uint64
+	LagP99                                                     uint64
+	Goodput, ReferenceGoodput                                  uint64
+	ReferenceRatio                                             float64
+	PerSessionMin, PerSessionP10, PerSessionP50, PerSessionP90 uint64
+	JainIndex                                                  float64
+	OpenRate                                                   int
 }
 
 func (r SummaryRow) bulk() bool {
@@ -85,7 +95,9 @@ func SummaryHeader() []string {
 		"fail_other", "closed_unexpected", "payload_mismatch",
 		"handshake_us_p50", "handshake_us_p99", "handshake_us_max",
 		"echo_us_p50", "echo_us_p99", "echo_us_max", "schedule_lag_us_p99",
-		"goodput_bps", "reference_goodput_bps", "reference_ratio", "pass", "valid", "notes",
+		"goodput_bps", "reference_goodput_bps", "reference_ratio",
+		"per_session_bps_min", "per_session_bps_p10", "per_session_bps_p50", "per_session_bps_p90",
+		"jain_index", "open_rate", "pass", "valid", "notes",
 	)
 	return h
 }
@@ -101,27 +113,33 @@ func (r SummaryRow) record() []string {
 		out = append(out, u(n))
 	}
 	goodput, refGoodput, ratio := "", "", ""
+	minRate, p10, p50, p90, jain, openRate := "", "", "", "", "", ""
 	if r.bulk() {
 		goodput = u(r.Goodput)
+		minRate, p10, p50, p90 = u(r.PerSessionMin), u(r.PerSessionP10), u(r.PerSessionP50), u(r.PerSessionP90)
+		jain = strconv.FormatFloat(r.JainIndex, 'f', -1, 64)
 		if r.ReferenceGoodput > 0 {
 			refGoodput = u(r.ReferenceGoodput)
 			ratio = strconv.FormatFloat(r.ReferenceRatio, 'f', -1, 64)
 		}
 	}
+	if r.Workload == "churn" {
+		openRate = strconv.Itoa(r.OpenRate)
+	}
 	out = append(out,
 		u(r.FailOther), u(r.ClosedUnexpected), u(r.PayloadMismatch),
 		u(r.HandshakeP50), u(r.HandshakeP99), u(r.HandshakeMax),
 		u(r.EchoP50), u(r.EchoP99), u(r.EchoMax), u(r.LagP99),
-		goodput, refGoodput, ratio, strconv.FormatBool(r.Pass), strconv.FormatBool(r.Valid), r.Notes,
+		goodput, refGoodput, ratio, minRate, p10, p50, p90, jain, openRate, strconv.FormatBool(r.Pass), strconv.FormatBool(r.Valid), r.Notes,
 	)
 	return out
 }
 
 func u(n uint64) string { return strconv.FormatUint(n, 10) }
 
-// Older hold files have no bulk columns between schedule lag and pass/valid/notes.
-func withoutBulkColumns(record []string) []string {
-	first := len(record) - 6
+// Older summaries end in pass/valid/notes but have fewer workload columns.
+func withoutColumns(record []string, n int) []string {
+	first := len(record) - 3 - n
 	return append(record[:first:first], record[len(record)-3:]...)
 }
 
@@ -232,17 +250,17 @@ func Open(dir string) (*Writer, error) {
 	w := &Writer{dir: dir}
 	var err error
 	header := SummaryHeader()
-	if w.sum, w.sumW, w.summaryColumns, err = openCSV(filepath.Join(dir, "summary.csv"), header, withoutBulkColumns(header)); err != nil {
+	if w.sum, w.sumW, w.summaryColumns, err = openCSV(filepath.Join(dir, "summary.csv"), header, withoutColumns(header, 6), withoutColumns(header, 9)); err != nil {
 		return nil, err
 	}
-	if w.ser, w.serW, _, err = openCSV(filepath.Join(dir, "timeseries.csv"), SeriesHeader(), nil); err != nil {
+	if w.ser, w.serW, _, err = openCSV(filepath.Join(dir, "timeseries.csv"), SeriesHeader()); err != nil {
 		_ = w.sum.Close()
 		return nil, err
 	}
 	return w, nil
 }
 
-func openCSV(path string, header, legacyHeader []string) (*os.File, *csv.Writer, int, error) {
+func openCSV(path string, header []string, legacyHeaders ...[]string) (*os.File, *csv.Writer, int, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, nil, 0, err
@@ -273,7 +291,7 @@ func openCSV(path string, header, legacyHeader []string) (*os.File, *csv.Writer,
 		}
 		switch {
 		case slices.Equal(existing, header):
-		case len(legacyHeader) > 0 && slices.Equal(existing, legacyHeader):
+		case slices.ContainsFunc(legacyHeaders, func(legacy []string) bool { return slices.Equal(existing, legacy) }):
 			columns = len(existing)
 		default:
 			_ = f.Close()
@@ -339,10 +357,10 @@ func (w *Writer) Summary(r SummaryRow) error {
 	defer w.mu.Unlock()
 	record := r.record()
 	if w.summaryColumns < len(record) {
-		if r.bulk() {
-			return fmt.Errorf("results: bulk metrics require a new run directory")
+		if r.Workload != "" && r.Workload != "hold" {
+			return fmt.Errorf("results: traffic workloads require a new run directory")
 		}
-		record = withoutBulkColumns(record)
+		record = withoutColumns(record, len(record)-w.summaryColumns)
 	}
 	if err := w.sumW.Write(record); err != nil {
 		return err

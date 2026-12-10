@@ -28,7 +28,7 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	direct := fs.Bool("direct", false, "connect straight to the destinations")
 	dest := fs.String("dest", "", "destination HOST:PORT list, comma-separated")
 	src := fs.String("src", "", "local bind addresses, comma-separated")
-	testName := fs.String("test", "hold", "test name recorded in the run id")
+	testName := fs.String("test", "", "test name recorded in the run id")
 	variant := fs.String("variant", "", "variant name")
 	out := fs.String("out", "", "run directory")
 	reps := fs.Int("reps", 1, "repetitions of the ramp")
@@ -51,14 +51,20 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	lag := fs.Duration("lag-p99", 10*time.Millisecond, "schedule-lag validity threshold")
 	coreMax := fs.Float64("core-max", 80, "generator and mock CPU ceiling")
 	refRatio := fs.Float64("ref-ratio", 1.5, "minimum direct-to-proxied bulk goodput ratio")
+	sessions := fs.String("sessions", "", "ascending session counts for bulk and rr")
+	rates := fs.String("rates", "", "ascending opens per second for churn")
+	warmup := fs.Duration("warmup", 10*time.Second, "discarded bulk warmup")
+	sustain := fs.Duration("sustain", 60*time.Second, "bulk or rr measurement window")
+	perRate := fs.Duration("per-rate", 10*time.Second, "churn window per rate")
+	probe := fs.String("probe", "", "bulk probe echo destination HOST:PORT")
+	verify := fs.Bool("verify", false, "validate the bulk-down source stream")
+	size := fs.Int("size", 64, "rr transaction size in bytes")
+	rrRate := fs.Float64("rate-per-session", 0, "rr transactions per second per session")
 	if err := fs.Parse(args); err != nil {
 		return 3
 	}
 	switch *mode {
-	case "hold":
-	case "bulk-down", "bulk-up", "rr", "churn":
-		fmt.Fprintf(stderr, "mode %s is not implemented\n", *mode)
-		return 3
+	case "hold", "bulk-down", "bulk-up", "rr", "churn":
 	default:
 		fmt.Fprintf(stderr, "unknown mode %q\n%s\n", *mode, usage)
 		return 3
@@ -121,7 +127,9 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	if !*direct {
 		proxyAddr = *proxy
 	}
-	code, msg := hold.Run(ctx, hold.Config{
+	cfg := hold.Config{
+		Mode: *mode, Warmup: *warmup, Sustain: *sustain, PerRate: *perRate,
+		Verify: *verify, RRRate: *rrRate,
 		Proxy: proxyAddr, ProxyPID: *proxyPID, MockStats: statsAddrs, Dests: dests, Srcs: srcs, User: user, Pass: pass,
 		Target: *target, Step: *step, OpenRate: *openRate, StepHold: *stepHold,
 		Duration: dur, Continue: *cont, ExpectCap: capPtr, Payload: *payloadN,
@@ -129,7 +137,38 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		Test: *testName, Variant: *variant, Out: *out, Reference: *reference,
 		HandshakeP99: *handshake, EchoP99: *echo, LagP99: *lag,
 		CoreMax: *coreMax, RefRatio: *refRatio,
-	})
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "unexpected positional arguments")
+		return 3
+	}
+	switch cfg.Mode {
+	case "bulk-down", "bulk-up", "rr":
+		cfg.Levels, err = increasingInts(*sessions)
+		if err == nil && cfg.Mode != "rr" {
+			var probes []socks5c.Dest
+			probes, err = parseDests(*probe)
+			if err != nil || len(probes) != 1 {
+				err = fmt.Errorf("bulk modes need one -probe HOST:PORT")
+			} else {
+				cfg.Probe = probes[0]
+			}
+		}
+		if cfg.Mode == "rr" {
+			cfg.Payload = *size
+		}
+	case "churn":
+		cfg.Levels, err = increasingInts(*rates)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "-sessions/-rates:", err)
+		return 3
+	}
+	code, msg := hold.Run(ctx, cfg)
+	if cfg.Mode == "churn" && code != 3 {
+		fmt.Fprintln(stdout, msg)
+		msg = ""
+	}
 	if msg != "" {
 		fmt.Fprintln(stderr, msg)
 	}
@@ -182,6 +221,20 @@ func parseSrcs(s string) ([]*net.TCPAddr, error) {
 			return nil, fmt.Errorf("src: %w", err)
 		}
 		out = append(out, addr)
+	}
+	return out, nil
+}
+
+func increasingInts(raw string) ([]int, error) {
+	var out []int
+	last := 0
+	for _, value := range strings.Split(raw, ",") {
+		n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 31)
+		if err != nil || int(n) <= last {
+			return nil, fmt.Errorf("expected increasing positive integers")
+		}
+		last = int(n)
+		out = append(out, last)
 	}
 	return out, nil
 }

@@ -166,6 +166,7 @@ type serverState struct {
 	current atomic.Uint64
 	total   atomic.Uint64
 	in      atomic.Uint64
+	sinkIn  atomic.Uint64
 	out     atomic.Uint64
 	cpu     *hostinfo.CPUSampler
 }
@@ -269,6 +270,7 @@ func (s *serverState) sink(conn net.Conn) {
 		n, err := conn.Read(buf)
 		if n > 0 {
 			s.in.Add(uint64(n))
+			s.sinkIn.Add(uint64(n))
 		}
 		if err != nil {
 			return
@@ -374,6 +376,7 @@ func (s *serverState) stats(conn net.Conn) {
 	fmt.Fprintf(&b, "conns_total %d\n", s.total.Load())
 	fmt.Fprintf(&b, "bytes_in %d\n", s.in.Load())
 	fmt.Fprintf(&b, "bytes_out %d\n", s.out.Load())
+	fmt.Fprintf(&b, "sink_bytes_in %d\n", s.sinkIn.Load())
 	fmt.Fprintf(&b, "core_max_pct %.2f\n", s.cpu.MaxBusyPct())
 	_ = writeFull(conn, []byte(b.String()))
 }
