@@ -2,6 +2,7 @@
 # so reference/ is never compiled, linked, linted or formatted (C-007).
 
 PROFILE      ?= release
+LAB_WRAP     ?= none
 PYTHON       ?= python3
 CLANG_FORMAT ?= clang-format
 CLANG_TIDY   ?= clang-tidy
@@ -83,7 +84,7 @@ TEST_BINS := $(patsubst tests/%.c,$(B)/tests/%,$(TEST_SRCS))
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 .PHONY: all hooks test conformance stress-smoke clean check-dep release debug asan tsan profile lint format \
-        format-check FORCE
+        format-check lab lab-down lab-tmux FORCE
 
 all: hooks bin/socks5d bin/socks5ctl
 
@@ -189,6 +190,26 @@ conformance: all
 stress-smoke: all
 	SOCKS5D="$(abspath $(B)/bin/socks5d)" SOCKS5CTL="$(abspath $(B)/bin/socks5ctl)" \
 		PROFILE="$(PROFILE)" PYTHON="$(PYTHON)" sh tools/stress/smoke.sh
+
+lab:
+	@case "$(LAB_WRAP)" in none|gdbserver|valgrind) ;; \
+		*) echo "LAB_WRAP must be none, gdbserver or valgrind" >&2; exit 2 ;; esac
+	@docker compose version >/dev/null 2>&1 || { echo "Docker Compose v2 is required" >&2; exit 1; }
+	@if [ "$(LAB_WRAP)" = gdbserver ]; then \
+		echo "Connect a debugger to 127.0.0.1:2345 and continue the proxy to finish startup."; fi
+	PROFILE="$(PROFILE)" LAB_WRAP="$(LAB_WRAP)" GIT_COMMIT="$$(git rev-parse --short HEAD)" \
+		docker compose build proxy
+	PROFILE="$(PROFILE)" LAB_WRAP="$(LAB_WRAP)" \
+		docker compose up --no-build --pull never --detach
+
+lab-down:
+	docker compose --profile profile down --volumes --remove-orphans
+
+lab-tmux:
+	@command -v tmux >/dev/null 2>&1 || { echo "Install tmux to use make lab-tmux." >&2; exit 1; }
+	@if ! docker compose ps --status running --services proxy | grep -qx proxy; then \
+		$(MAKE) lab; fi
+	sh tools/lab/tmux.sh
 
 clean:
 	rm -rf build bin

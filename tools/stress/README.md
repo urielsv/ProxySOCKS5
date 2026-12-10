@@ -93,3 +93,49 @@ proxychains4 -f proxychains.conf iperf3 -c 127.0.0.1 -P 10 -t 60 -R    # server 
 ```
 
 proxychains makes the SOCKS handshake blocking inside `connect()`, so wrk2's handshake times are hidden and its numbers are a cross-check only. iperf3 also opens a control connection through the proxy, and its `-P` stops at 128 streams.
+
+## Docker Compose lab
+
+```sh
+make lab
+sh tools/lab/selftest.sh
+make lab-tmux
+make lab-down
+```
+
+The lab uses one image and an isolated IPv4/IPv6 network (ADR-0016, NFR-022).
+SOCKS is published on host `127.0.0.1:1080`. Administration stays on the
+proxy container's loopback and the monitor joins its network namespace.
+The proxy uses the mock DNS zone in `tools/lab/zone.txt`. The access log
+goes through a FIFO to `tee`, and the `accesslog` service tails the file.
+See logs without tmux with `docker compose logs -f`.
+
+Set `LAB_SESSIONS`, `LAB_RATE` or `LAB_INTERVAL` in the environment to adjust
+the persistent echo workload. `make lab PROFILE=asan` builds the sanitizer
+profile. `LAB_WRAP=valgrind` runs the proxy under Valgrind. For
+`make lab PROFILE=debug LAB_WRAP=gdbserver`, attach a debugger to
+`127.0.0.1:2345` from a second terminal and continue the inferior so Compose's
+readiness check can complete. The lab uses the demo credentials in
+`tools/lab/lab.env`.
+
+See [profiling](../profile/README.md) for the on-demand profile service.
+
+## Report measurements (0006/T13)
+
+Run this sequence from a clean checkout on the reference Linux host after applying the tuning above.
+Keep the same release revision and the default three repetitions throughout;
+A1 and A2 read the latest A0 rate, the bulk grid reads the latest A2 capacity,
+and B-rr reads the bulk capacity.
+
+```sh
+for workload in A0 A1 A2 B-bulk-down B-bulk-up B-rr; do
+    REPS=3 sh tools/stress/run.sh "$workload" || exit
+done
+python3 tools/stress/plot.py "$a2_run" "$bulk_down_run" "$bulk_up_run"
+```
+
+Set the three chart arguments to the corresponding run directories produced
+under `docs/report/stress/`. Curate the six run directories and the two charts.
+Record the measured A2 maximum, its `notes` cause class and the ratios to the
+direct references for spec 0007. Use the same A2 cause class as the evidence
+for the epoll/kqueue entry in `docs/extensions.md`.
