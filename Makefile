@@ -82,8 +82,11 @@ TEST_BINS := $(patsubst tests/%.c,$(B)/tests/%,$(TEST_SRCS))
 
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
+LAB_WRAP  ?= none
+LAB_WRAPS := none gdbserver valgrind
+
 .PHONY: all hooks test conformance stress-smoke clean check-dep release debug asan tsan profile lint format \
-        format-check FORCE
+        format-check lab lab-down lab-tmux FORCE
 
 all: hooks bin/socks5d bin/socks5ctl
 
@@ -189,6 +192,18 @@ conformance: all
 stress-smoke: all
 	SOCKS5D="$(abspath $(B)/bin/socks5d)" SOCKS5CTL="$(abspath $(B)/bin/socks5ctl)" \
 		PROFILE="$(PROFILE)" PYTHON="$(PYTHON)" sh tools/stress/smoke.sh
+
+lab:
+	@$(if $(filter $(LAB_WRAP),$(LAB_WRAPS)),,$(error LAB_WRAP must be one of: $(LAB_WRAPS)))
+	@docker compose version >/dev/null 2>&1 || { echo "docker compose v2 not found" >&2; exit 1; }
+	PROFILE=$(PROFILE) LAB_WRAP=$(LAB_WRAP) GIT_COMMIT=$$(git rev-parse --short HEAD 2>/dev/null || echo unknown) \
+	  docker compose up --build --detach --wait
+
+lab-down:
+	docker compose down --volumes --remove-orphans
+
+lab-tmux: lab
+	sh tools/lab/tmux.sh
 
 clean:
 	rm -rf build bin
