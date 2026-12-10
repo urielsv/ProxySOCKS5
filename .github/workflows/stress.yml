@@ -1,0 +1,100 @@
+name: stress
+
+# Nightly Test A and Test B (0001 criterion 34, NFR-004, NFR-005, NFR-025).
+# GitHub-hosted runners are shared VMs. The runner records virtualization in
+# env.json and labels the run unpinned; those numbers are not the reference host.
+# Results are uploaded, never committed.
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: Stress test to run
+        required: true
+        default: all
+        type: choice
+        options:
+          - A1
+          - A2
+          - B
+          - all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stress
+  cancel-in-progress: false
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/go.mod
+          cache: false
+
+      - name: Record and apply Linux tuning
+        run: |
+          set -eu
+          echo "nofile soft=$(ulimit -Sn) hard=$(ulimit -Hn)"
+          cat /proc/sys/fs/file-max /proc/sys/fs/nr_open /proc/sys/fs/file-nr
+          sysctl net.core.somaxconn net.ipv4.tcp_max_syn_backlog net.ipv4.ip_local_port_range \
+            net.ipv4.tcp_tw_reuse net.ipv4.tcp_syncookies net.ipv4.tcp_rmem net.ipv4.tcp_wmem
+          sudo sysctl -w fs.file-max=2097152
+          sudo sysctl -w net.core.somaxconn=8192
+          sudo sysctl -w net.ipv4.tcp_max_syn_backlog=8192
+          sudo sysctl -w net.ipv4.ip_local_port_range="15000 64999"
+
+      - name: Build the release profile
+        run: make release
+
+      - name: Run Test A and Test B
+        env:
+          ALLOW_UNPINNED: "1"
+          TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.test || 'all' }}
+        run: |
+          set -eu
+          if ulimit -Hn 131072; then
+            ulimit -Sn 131072
+          else
+            echo "hard nofile limit stayed at $(ulimit -Hn); the runner will refuse a plan that needs more"
+            ulimit -Sn "$(ulimit -Hn)"
+          fi
+          run_one() {
+            sh tools/stress/run.sh "$1"
+          }
+          case "$TEST" in
+            A1) run_one A1 ;;
+            A2) run_one A2 ;;
+            B)
+              run_one B-bulk-down
+              run_one B-bulk-up
+              run_one B-rr
+              ;;
+            all)
+              run_one A1
+              run_one A2
+              run_one B-bulk-down
+              run_one B-bulk-up
+              run_one B-rr
+              ;;
+            *)
+              echo "unknown test: $TEST" >&2
+              exit 2
+              ;;
+          esac
+
+      - name: Upload stress results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-${{ github.run_id }}
+          path: docs/report/stress/
+          retention-days: 30
+          if-no-files-found: warn
