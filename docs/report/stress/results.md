@@ -1,0 +1,80 @@
+# Resultados de las pruebas de estrés
+
+## Qué se midió y cómo
+
+El enunciado pregunta cuál es la máxima cantidad de conexiones simultáneas que soporta el servidor y cómo se degrada el *throughput*. Para responderlo escribimos un generador de carga propio en Go (`tools/loadgen`) y destinos de prueba (`tools/mocks`: un servidor de eco, un sumidero que descarta lo que recibe y una fuente que envía datos sin parar). El generador abre sesiones SOCKS5 reales contra `socks5d`, con autenticación, y mide cada etapa del saludo, la latencia de eco y el *goodput* (bytes útiles por segundo).
+
+Cada punto de carga se mide dos veces: primero **sin proxy**, conectando el generador directo al destino (la *referencia*), y después **a través del proxy**. Así se distingue lo que cuesta el proxy de lo que cuesta la máquina. Un punto se **aprueba** solo si no hubo ninguna falla de conexión, de autenticación o de respuesta, ningún cierre inesperado, el p99 del saludo SOCKS fue de 1 s o menos y el p99 del eco de 100 ms o menos. Un punto es **válido** solo si el generador y los destinos no fueron el cuello de botella (CPU por debajo del 80 %, retraso de planificación acotado y estadísticas de los destinos disponibles) y su referencia también fue válida; los puntos inválidos se registran pero no cuentan como resultado.
+
+Las pruebas fueron:
+
+| Prueba | Qué mide |
+|---|---|
+| A0 | Tasa sostenible de apertura de sesiones (sesiones nuevas por segundo que se abren y cierran sin fallas) |
+| A1 | Comportamiento con la configuración por defecto: escalones de 200 sesiones hasta 1200, con el límite `max-clients` en 1000 |
+| A2 | Techo de la implementación: `max-clients` en 65 535 y escalones de 2000 sesiones hasta que uno falla; el último escalón aprobado se confirma manteniéndolo 15 s |
+| B-bulk-down, B-bulk-up | *Goodput* total y por sesión con N sesiones descargando (destino → cliente) o subiendo (cliente → destino) datos a máxima velocidad |
+| B-rr | Latencia de pedido-respuesta con mensajes de 64 B y 16 KiB al 50 %, 80 % y 100 % de la capacidad medida en B-bulk-down |
+
+Las pruebas A1 y A2 tienen dos variantes: **inactiva** (cada sesión envía un eco de 64 B cada 10 s, como una conexión abierta que casi no transmite) y **activa** (1 KiB cada 62,5 ms, unos 16 KiB/s por sesión). Cada punto se repitió **3 veces**.
+
+## Entorno y desviaciones
+
+Las corridas se hicieron el 10 de diciembre de 2026 en una sola máquina de desarrollo: una Mac con Apple M5 (10 núcleos, 24 GiB de RAM) y macOS 26.3. El proxy se compiló en modo `release`. Generador, proxy y destinos corrieron en la misma máquina y se comunicaron por loopback (`127.0.0.1`), sin fijar cada proceso a núcleos propios (macOS no ofrece una herramienta para hacerlo). El proxy se configuró solo con lo que cada prueba necesita: `log-level warn`, `allow-loopback on` (los destinos de prueba están en loopback) y el `max-clients` de cada prueba; el resto quedó en sus valores por defecto, incluido el *buffer* de 4096 bytes por sentido.
+
+Estas condiciones se apartan del método previsto en cuatro puntos, y conviene leer los números con eso en mente:
+
+- **Plataforma.** La plataforma de referencia del proyecto es Linux x86_64 con núcleos dedicados para cada proceso. Estas corridas son de **desarrollo** (macOS, sin núcleos dedicados) y así figuran en el `env.json` de cada corrida. Generador, destinos y proxy compiten por los mismos núcleos.
+- **Límites del sistema sin ajustar.** No se pudieron cambiar los parámetros del sistema operativo (hace falta `sudo`). macOS reserva 16 384 puertos locales (49152–65535) para conexiones salientes, y cada puerto queda retenido 30 s después de cerrar la conexión (`TIME_WAIT`). Una sesión a través del proxy usa dos puertos de ese rango: uno del generador hacia el proxy y otro del proxy hacia el destino. La cola de conexiones pendientes (`kern.ipc.somaxconn`) quedó en 128.
+- **Duración.** Para que todas las pruebas entraran en una hora se acortaron los tiempos: escalones de 3 s en vez de 30 s, confirmación de 15 s en vez de 60 s, ventanas de medición de 4–5 s en vez de 60 s, y grillas de carga más chicas. Se mantuvieron las 3 repeticiones. Los valores exactos están en `tools/stress/timeboxed.sh` y en el `params.json` de cada corrida.
+- **Validez en las pruebas B.** Con transferencias a máxima velocidad en una sola máquina, el retraso de planificación del generador llega a 10–30 ms. Se subió ese límite de validez de 10 ms a 50 ms para las pruebas B.
+
+## Máximo de sesiones simultáneas
+
+**Apertura de sesiones (A0).** Las tasas de 100, 200, 500 y 1000 sesiones nuevas por segundo se aprobaron en las 3 repeticiones, a través del proxy, con un p99 del saludo SOCKS completo (conexión, método, autenticación y pedido) de entre 1,6 y 2,3 ms. La tasa sostenible es por lo tanto **al menos 1000 sesiones por segundo**; no se probaron tasas mayores porque abrir y cerrar más conexiones por segundo agota los puertos locales de macOS antes que el proxy (en una prueba previa, 5000 sesiones por segundo fallaron por ese motivo incluso sin proxy). Las pruebas A1 y A2 abren sesiones a la mitad de esa tasa, 500 por segundo.
+
+**Configuración por defecto (A1).** Con `max-clients` en 1000, todos los escalones de 200 a 1000 sesiones se aprobaron en las 3 repeticiones y en las dos variantes. En el escalón de 1200 el proxy aceptó exactamente 1000 sesiones y rechazó las 200 restantes en cada repetición, como indica el ajuste: el límite funciona y las sesiones ya abiertas no se ven afectadas.
+
+| Sesiones (A1, a través del proxy) | 200 | 400 | 600 | 800 | 1000 |
+|---|---|---|---|---|---|
+| Saludo p99, inactiva (ms) | 2,8 | 2,8 | 3,5 | 2,7 | 6,7 |
+| Eco p99, inactiva (ms) | 7,9 | 6,5 | 9,3 | 11,3 | 16,7 |
+| Saludo p99, activa (ms) | 2,6 | 1,5 | 2,6 | 4,6 | 17,3 |
+| Eco p99, activa (ms) | 1,1 | 1,5 | 3,4 | 5,3 | 7,6 |
+
+Los valores son la mediana de las 3 repeticiones. Sin proxy, el eco p99 de los mismos puntos estuvo entre 0,3 y 3,1 ms. El proxy agrega entonces unos pocos milisegundos y queda muy lejos de los límites de aprobación (1 s para el saludo y 100 ms para el eco).
+
+**Techo de la implementación (A2).** Con `max-clients` en 65 535, la carga creció en escalones de 2000 sesiones hasta que uno falló:
+
+| Variante | Último escalón aprobado y confirmado | Primer escalón fallido | Causa de la falla |
+|---|---|---|---|
+| Inactiva | **4000 sesiones** (confirmado 3 de 3 veces, saludo p99 ≤ 44 ms, eco p99 ≤ 32 ms) | 6000 | Se agotaron los puertos locales de la máquina: el punto quedó inválido |
+| Activa | **2000 sesiones** (confirmado 3 de 3 veces, saludo p99 ≤ 56 ms, eco p99 ≤ 38 ms) | 4000 | Eco p99 de 230 ms y saludo p99 de 297 ms: se superó el límite de 100 ms del eco |
+
+En la variante inactiva el límite no lo puso el proxy. En el escalón de 6000, 3825 sesiones recibieron la respuesta `0x01` porque el proxy no pudo abrir la conexión hacia el destino: cada sesión usa dos puertos locales y los del escalón anterior seguían retenidos en `TIME_WAIT`, de modo que se superaron los 16 384 disponibles. La referencia sin proxy, que usa un solo puerto por sesión, falló por el mismo motivo entre 6400 y 7000 sesiones. En una máquina con más direcciones de origen o un rango de puertos más grande el techo sería mayor; con 4000 sesiones el proxy mantuvo 8000 conexiones abiertas con latencias de decenas de milisegundos.
+
+En la variante activa sí es un límite de rendimiento del servidor en esta máquina. Con 4000 sesiones activas el proxy retransmite unos 64 000 ecos por segundo en cada sentido (alrededor de 62 MiB/s) desde un único hilo, compartiendo la CPU con el generador y los destinos, y la latencia sube de unos 12 ms a 230 ms. macOS no permite medir la CPU del proxy desde el generador, así que no podemos separar cuánto de ese tiempo es `poll()` recorriendo 8000 descriptores y cuánto es el resto del procesamiento; `poll()` es un candidato razonable, porque su costo crece con la cantidad de descriptores abiertos y no con la de descriptores activos.
+
+**Respuesta a la pregunta del enunciado.** En esta máquina, el servidor soporta **al menos 4000 conexiones SOCKS simultáneas casi inactivas** (8000 descriptores), limitado por los puertos del sistema y no por el proxy, y **2000 conexiones simultáneas activas** con 16 KiB/s cada una antes de que la latencia del eco supere los 100 ms. Ambos valores superan el mínimo de 500 que pide el enunciado y el objetivo de 1000 que se fijó el equipo. La granularidad de 2000 sesiones por escalón es gruesa: el máximo real está entre el último escalón aprobado y el primero fallido.
+
+En el gráfico, el panel inactivo marca 4000 como "sin confirmar" porque el escalón de 6000 es inválido y no cuenta como falla; ese valor sí se confirmó con la retención de 15 s.
+
+![Máximo de sesiones simultáneas (prueba A2)](max-sessions.png){width=100%}
+
+## Degradación del throughput
+
+{{THROUGHPUT}}
+
+## Cómo reproducirlo
+
+Desde una copia limpia del repositorio, con Go y Python 3:
+
+```sh
+sh tools/stress/timeboxed.sh
+python3 -m venv .venv && .venv/bin/pip install -r tools/stress/requirements.txt
+.venv/bin/python tools/stress/plot.py docs/report/stress/<A2> docs/report/stress/<B-bulk-down> docs/report/stress/<B-bulk-up>
+```
+
+Cada corrida queda en `docs/report/stress/<fecha>-<prueba>-<commit>/` con sus parámetros (`params.json`), el entorno (`env.json`), los ajustes del proxy (`settings.txt`), una fila por punto y repetición (`summary.csv`), la serie temporal y los histogramas de latencia. Las corridas de esta entrega son:
+
+{{CORRIDAS}}

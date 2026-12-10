@@ -19,6 +19,8 @@ STYLE = {"svg.hashsalt": "proxysocks5-stress", "svg.fonttype": "none",
          "font.family": "DejaVu Sans"}
 VARIANTS = ("A-idle", "A-active")
 BULK = ("bulk-down", "bulk-up")
+TITLES = {"A-idle": "A-idle: sesiones casi inactivas (64 B cada 10 s)",
+          "A-active": "A-active: sesiones activas (1 KiB cada 62,5 ms)"}
 
 
 @dataclass(frozen=True)
@@ -29,8 +31,12 @@ class Point:
     hi: float
 
 
-def load_runs(dirs: list[Path]) -> tuple[list[dict], list[dict]]:
-    """Read valid CSV rows and their corresponding environment snapshots."""
+def load_runs(dirs: list[Path], include_invalid: bool = False) -> tuple[list[dict], list[dict]]:
+    """Read valid CSV rows and their corresponding environment snapshots.
+
+    include_invalid keeps every row of development runs, re-marked valid, so a host that is
+    itself the bottleneck still gets a chart; reference-platform runs refuse it.
+    """
     rows, envs = [], []
     platform = None
     for directory in sorted(map(Path, dirs)):
@@ -57,7 +63,10 @@ def load_runs(dirs: list[Path]) -> tuple[list[dict], list[dict]]:
                 required = {"valid", "test", "variant", "workload", "sessions_target", "proxied"}
                 if not required.issubset(reader.fieldnames or ()):
                     raise ValueError("summary.csv is missing required columns")
-                run_rows = [dict(row, _run=label) for row in reader if row["valid"] == "true"]
+                if include_invalid and current != "development":
+                    raise ValueError("--include-invalid is only for development runs")
+                run_rows = [dict(row, _run=label, _valid=row["valid"], **({"valid": "true"} if include_invalid else {}))
+                            for row in reader if include_invalid or row["valid"] == "true"]
             if not run_rows:
                 raise ValueError("no valid rows")
         except (OSError, ValueError, KeyError, TypeError, AttributeError, csv.Error) as exc:
@@ -205,7 +214,11 @@ def _caption(envs, rows):
         captions.add(f"{host.get('cpu_model', 'CPU unavailable')} · kernel {host.get('kernel', 'unavailable')}"
                      f" · RLIMIT_NOFILE {limits.get('soft', '?')}/{limits.get('hard', '?')}"
                      f" · max-clients {maximum} · {topology or 'topology unavailable'}")
-    return "\n".join(sorted(captions))
+    text = "\n".join(sorted(captions))
+    invalid = sum(1 for row in rows if row.get("_valid") == "false")
+    if invalid:
+        text += f"\nCorrida de desarrollo: incluye {invalid} puntos marcados inválidos (la máquina fue el cuello de botella)"
+    return text
 
 
 def _plot(ax, points, label, color, *, scale=1, style="-", positive=False):
@@ -250,41 +263,41 @@ def chart_max_sessions(points_idle, points_active, env, out: Path) -> None:
     groups = zip(VARIANTS, (points_idle, points_active))
     with rc_context(STYLE):
         fig = Figure(figsize=(11, 7.7), layout="constrained")
-        fig.suptitle("Maximum simultaneous SOCKS5 sessions")
+        fig.suptitle("Máximo de sesiones SOCKS5 simultáneas")
         layout = fig.add_gridspec(3, 1, height_ratios=[1, 1, 0.1])
         for i, (variant, rows) in enumerate(groups):
             ax = fig.add_subplot(layout[i])
             right = ax.twinx()
             right.set_yscale("log")
-            _plot(ax, _series(rows, "sessions_established"), "Established", COLORS[0])
-            _plot(ax, _series(rows, "failed"), "Failed", COLORS[1])
-            _plot(right, _series(rows, "handshake_us_p99"), "Handshake p99", "#633d83",
+            _plot(ax, _series(rows, "sessions_established"), "Establecidas", COLORS[0])
+            _plot(ax, _series(rows, "failed"), "Fallidas", COLORS[1])
+            _plot(right, _series(rows, "handshake_us_p99"), "Negociación p99", "#633d83",
                   scale=1000, style=":", positive=True)
-            _plot(right, _series(rows, "echo_us_p99"), "Echo p99", "#387432",
+            _plot(right, _series(rows, "echo_us_p99"), "Eco p99", "#387432",
                   scale=1000, style=":", positive=True)
             right.axhline(p5, color="#633d83", linestyle="--", alpha=0.6, label=f"P5 {p5:g} ms")
             right.axhline(p6, color="#387432", linestyle="--", alpha=0.6, label=f"P6 {p6:g} ms")
-            for x, reason in ((500, "FR-001 minimum"), (1000, "Team target")):
+            for x, reason in ((500, "mínimo del enunciado"), (1000, "objetivo del equipo")):
                 ax.axvline(x, color="#64748b", linestyle=":", linewidth=1, label=f"{x:,} {reason}")
             maximum, failed_at, cause = _maximum(rows)
             if maximum is not None:
                 checks = [row for row in confirmations[variant] if _sessions(row) == maximum]
                 confirmed = checks and all(row.get("pass") == "true" for row in checks)
                 if confirmed and failed_at is not None:
-                    label = f"Measured maximum {maximum:,}"
+                    label = f"Máximo medido {maximum:,}"
                 else:
-                    label = f"Highest passing point {maximum:,} (unconfirmed)"
+                    label = f"Mayor punto aprobado {maximum:,} (sin confirmar)"
                 ax.axvline(maximum, color="#172554", linestyle="-.", linewidth=1.5, label=label)
             if failed_at is not None:
                 x = maximum if maximum is not None else failed_at
                 fraction = (x - ax.get_xlim()[0]) / (ax.get_xlim()[1] - ax.get_xlim()[0])
                 offset = -8 if fraction > 0.5 else 8
-                ax.annotate(f"First failure at {failed_at:,}\n{cause}", (x, 0.98),
+                ax.annotate(f"Primera falla en {failed_at:,}\n{cause}", (x, 0.98),
                             xycoords=("data", "axes fraction"), xytext=(offset, 0),
                             textcoords="offset points", ha="right" if offset < 0 else "left",
                             va="top", fontsize=9)
-            ax.set(title=variant, xlabel="Target concurrent sessions", ylabel="Sessions")
-            right.set_ylabel("Latency (ms)")
+            ax.set(title=TITLES[variant], xlabel="Sesiones simultáneas objetivo", ylabel="Sesiones")
+            right.set_ylabel("Latencia (ms)")
             ax.grid(axis="y", alpha=0.2)
             _legend(ax, right, loc="center left")
         _draw_caption(fig, layout[-1], caption)
@@ -298,14 +311,14 @@ def chart_throughput(down, up, ref_down, ref_up, fairness, env, out: Path) -> No
 
     with rc_context(STYLE):
         fig = Figure(figsize=(11, 7.5), layout="constrained")
-        fig.suptitle("SOCKS5 goodput and fairness by concurrency")
+        fig.suptitle("Goodput y equidad SOCKS5 según la concurrencia")
         layout = fig.add_gridspec(3, 1, height_ratios=[1, 1, 0.1])
         upper = fig.add_subplot(layout[0])
         lower = fig.add_subplot(layout[1], sharex=upper)
         jain = lower.twinx()
         for name, color, measured, reference in zip(BULK, COLORS, (down, up), (ref_down, ref_up)):
             _plot(upper, measured, name, color, scale=MIB)
-            _plot(upper, reference, f"{name} direct reference", color, scale=MIB, style="--")
+            _plot(upper, reference, f"{name} referencia directa", color, scale=MIB, style="--")
             if name not in fairness:
                 continue
             distribution = fairness[name]
@@ -316,7 +329,7 @@ def chart_throughput(down, up, ref_down, ref_up, fairness, env, out: Path) -> No
                                alpha=0.16, color=color, label=f"{name} p10–p90")
             _plot(lower, distribution["per_session_bps_p50"], f"{name} p50", color, scale=MIB)
             _plot(jain, distribution["jain_index"], f"{name} Jain", color, style=":")
-        upper.set(xscale="log", ylabel="Aggregate goodput (MiB/s)")
+        upper.set(xscale="log", ylabel="Goodput total (MiB/s)")
         has_zero = any(point.lo == 0 for distribution in fairness.values()
                        for metric, points in distribution.items() if metric != "jain_index"
                        for point in points)
@@ -324,9 +337,9 @@ def chart_throughput(down, up, ref_down, ref_up, fairness, env, out: Path) -> No
             lower.set_yscale("symlog", linthresh=1 / MIB)
         else:
             lower.set_yscale("log")
-        lower.set(xscale="log", xlabel="Concurrent sessions N",
-                  ylabel="Goodput per session (MiB/s)")
-        jain.set(ylabel="Jain’s fairness index", ylim=(0, 1.05))
+        lower.set(xscale="log", xlabel="Sesiones simultáneas N",
+                  ylabel="Goodput por sesión (MiB/s)")
+        jain.set(ylabel="Índice de equidad de Jain", ylim=(0, 1.05))
         for axis in (upper, lower):
             axis.grid(alpha=0.2)
         _legend(upper)
@@ -338,9 +351,11 @@ def chart_throughput(down, up, ref_down, ref_up, fairness, env, out: Path) -> No
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dirs", nargs="+", type=Path, metavar="run-dir")
+    parser.add_argument("--include-invalid", action="store_true",
+                        help="development runs only: also plot points marked invalid")
     args = parser.parse_args(argv)
     try:
-        rows, env = load_runs(args.run_dirs)
+        rows, env = load_runs(args.run_dirs, args.include_invalid)
         for item in env:
             belonging = [row for row in rows if row["_run"] == item["_run"]]
             capacity_for_run, confirmations_for_run = _capacity_rows(belonging)

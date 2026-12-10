@@ -2,6 +2,7 @@ import csv
 import json
 from pathlib import Path
 import shutil
+import pytest
 
 import plot
 
@@ -57,7 +58,7 @@ def test_cli_renders_both_charts_reproducibly(tmp_path, monkeypatch):
         assert (tmp_path / f"{name}.png").read_bytes().startswith(b"\x89PNG")
     assert b"listen-backlog" in svg["max-sessions"]
     assert b"Fixture CPU" in svg["max-sessions"]
-    assert b"Measured maximum 1,000" in svg["max-sessions"]
+    assert "Máximo medido 1,000".encode() in svg["max-sessions"]
     assert b"Jain" in svg["throughput"]
     assert plot.main(args[::-1]) == 0
     assert svg == {name: (tmp_path / f"{name}.svg").read_bytes() for name in chart_names}
@@ -86,3 +87,8 @@ def test_missing_bulk_reference_point_names_offending_run(tmp_path, capsys):
     ) + "\n")
     assert plot.main([str(FIXTURES / "a2"), str(bad)]) == 1
     assert "unmatched-b: incomplete bulk-down" in capsys.readouterr().err
+
+
+def test_include_invalid_is_refused_for_reference_runs():
+    with pytest.raises(ValueError, match="development"):
+        plot.load_runs([FIXTURES / "a2"], include_invalid=True)
