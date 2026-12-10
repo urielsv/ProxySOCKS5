@@ -1,0 +1,4 @@
+build/
+bin/
+.git/
+docs/report/stress/

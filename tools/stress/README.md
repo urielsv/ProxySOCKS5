@@ -93,3 +93,22 @@ proxychains4 -f proxychains.conf iperf3 -c 127.0.0.1 -P 10 -t 60 -R    # server 
 ```
 
 proxychains makes the SOCKS handshake blocking inside `connect()`, so wrk2's handshake times are hidden and its numbers are a cross-check only. iperf3 also opens a control connection through the proxy, and its `-P` stops at 128 streams.
+
+## Lab
+
+`make lab` builds one `socks5-lab` image (`PROFILE`, default `release`) and starts the Compose project: proxy, mocks, mockdns, loadgen, monitor and accesslog. SOCKS is published on `127.0.0.1:1080` only. Management stays on the proxy container's loopback; the monitor shares that network namespace and runs `socks5ctl -w 2` with `S5MP_USER` and `S5MP_PASS` from `tools/lab/lab.env`. Those credentials are lab-only.
+
+```sh
+make lab
+sh tools/lab/selftest.sh
+make lab-tmux          # one pane per service, plus a shell; needs tmux
+make lab-down          # containers, network and volume
+```
+
+`LAB_WRAP=gdbserver` publishes gdbserver on `127.0.0.1:2345`. `LAB_WRAP=valgrind` runs the proxy under valgrind. Any other value fails before Compose starts.
+
+The lab network is `10.56.0.0/24` and `fd56::/64`. If Compose fails creating the IPv6 subnet, IPv6 is disabled in the Docker daemon (`ipv6` in `/etc/docker/daemon.json`, or the Docker Desktop setting). Enable it there. The lab does not drop the IPv6 network to hide that.
+
+`ulimits.nofile` is 131072. A daemon whose default hard limit is lower refuses the container; raise the daemon limit rather than the lab file.
+
+The access log is a FIFO read by `tee` into the `accesslog` volume. `docker compose logs -f accesslog` follows it. `make lab-down` sends `SIGTERM` to the entrypoint, which forwards it to `socks5d`.

@@ -1,0 +1,98 @@
+name: socks5-lab
+
+x-lab: &lab
+  image: socks5-lab:${PROFILE:-release}
+  build:
+    context: .
+    target: lab
+    args:
+      PROFILE: ${PROFILE:-release}
+      FLAMEGRAPH_REF: 41fee1f99f9276008b7cd112fca19dc3ea84ac32
+      GIT_COMMIT: ${GIT_COMMIT:-unknown}
+  pull_policy: build
+  env_file: tools/lab/lab.env
+  ulimits:
+    nofile:
+      soft: 131072
+      hard: 131072
+
+networks:
+  lab:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 10.56.0.0/24
+        - subnet: "fd56::/64"
+
+volumes:
+  accesslog: {}
+
+services:
+  proxy:
+    <<: *lab
+    command: ["/src/tools/lab/proxy-entry.sh"]
+    environment:
+      LAB_WRAP: ${LAB_WRAP:-none}
+    networks:
+      lab:
+        ipv4_address: 10.56.0.2
+        ipv6_address: "fd56::2"
+    dns: [10.56.0.20]
+    ports:
+      - "127.0.0.1:1080:1080"
+      - "127.0.0.1:2345:2345"
+    volumes: [accesslog:/var/log/socks5]
+    healthcheck:
+      test: ["CMD", "loadgen", "probe", "-proxy", "127.0.0.1:1080", "-dest", "10.56.0.10:9000"]
+      interval: 2s
+      retries: 30
+    depends_on: [mocks, mockdns]
+
+  mocks:
+    <<: *lab
+    command: [mocks, -echo, ":9000", -sink, ":9001", -source, ":9002", -slow, ":9003", -reset, ":9004", -stats, ":9100"]
+    networks:
+      lab:
+        ipv4_address: 10.56.0.10
+        ipv6_address: "fd56::10"
+
+  mockdns:
+    <<: *lab
+    command: [mockdns, -listen, ":53", -zone, /src/tools/lab/zone.txt]
+    networks:
+      lab:
+        ipv4_address: 10.56.0.20
+
+  loadgen:
+    <<: *lab
+    command:
+      - sh
+      - -c
+      - 'loadgen run -mode hold -proxy 10.56.0.2:1080 -dest 10.56.0.10:9000 -target "$$LAB_SESSIONS" -step "$$LAB_SESSIONS" -open-rate "$$LAB_RATE" -interval "$$LAB_INTERVAL" -duration inf -out /tmp/lab'
+    networks: [lab]
+    depends_on:
+      proxy:
+        condition: service_healthy
+
+  # -w takes no command: the client always sends METRICS. Credentials come from lab.env.
+  monitor:
+    <<: *lab
+    network_mode: "service:proxy"
+    command: [socks5ctl, -w, "2"]
+    depends_on:
+      proxy:
+        condition: service_healthy
+
+  accesslog:
+    <<: *lab
+    command: [tail, -F, /var/log/socks5/access.log]
+    volumes: [accesslog:/var/log/socks5:ro]
+
+  profile:
+    <<: *lab
+    profiles: [profile]
+    pid: "service:proxy"
+    network_mode: "service:proxy"
+    cap_add: [SYS_ADMIN]
+    volumes: ["./build/profile:/src/build/profile", accesslog:/var/log/socks5:ro]
+    command: [sleep, infinity]
