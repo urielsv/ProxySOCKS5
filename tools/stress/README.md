@@ -38,6 +38,7 @@ ALLOW_UNPINNED=1 TARGET=200 STEP=100 STEP_HOLD=3s REPS=1 tools/stress/run.sh A1
 | `OPEN_RATE` | Skip the A0 lookup and ramp at this many sessions per second |
 | `RR_CAPACITY` | B-rr capacity in MiB/s instead of the latest B-bulk-down run |
 | `RUN_PURPOSE` | Goes into `README.md` |
+| `REST`, `LEVEL_REST` | loadgen's minimum pause between repetitions and between points (5 s). macOS has no TIME-WAIT count for loadgen, so a longer pause stands in for the drain |
 
 On macOS the runner never pins. It labels the run `development` (`env.json` `overrides` and the `README.md` topology), because the reference platform is Linux (ADR-0011). Only Linux runs on the reference host go into the report.
 
