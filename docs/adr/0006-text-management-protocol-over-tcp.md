@@ -14,3 +14,4 @@ The management protocol is our own text protocol over TCP in the style of POP3: 
 - The greeting's version lets the client detect mismatches; incompatible changes bump it.
 - Everything is plaintext. Exposure is limited by binding to loopback by default (ADR-0007); TLS is listed in `docs/extensions.md` because it would need an approved library.
 - The management client is a thin shell over the same command set, so every command is testable both by hand and through the client.
+- The line framer is hand-written instead of built on the course parser engine: framing needs a byte counter and a copy into a fixed buffer, which the engine's events do not carry (spec 0005). Line limits still bound memory, so the decision stands.
