@@ -1,6 +1,7 @@
 #!/bin/sh
 # Time-boxed report sequence (0006/T13): the six tests with 3 repetitions in about an hour.
 # Shorter holds and smaller grids than params/*.env; every value lands in each run's params.json.
+# HEADLINE=0 turns off the 300 s points: an empty value falls back to the params default.
 # Sized for a host without tuning: 16 384 ephemeral ports and a 30 s TIME-WAIT (macOS defaults).
 # Usage: tools/stress/timeboxed.sh [first-test]   (resume from A0|A1|A2|B-bulk-down|B-bulk-up|B-rr)
 
@@ -24,8 +25,8 @@ step() {
 step A0 RATES=100,200,500,1000 PER_RATE=2s MAX_SESSIONS=2000 REST=30s
 step A1 TARGET=1200 STEP=200 STEP_HOLD=3s
 step A2 TARGET=2000 STEP=2000 STEP_HOLD=3s CONFIRM_HOLD=15s MAX_SESSIONS=12000 REST=32s
-step B-bulk-down GRID=1,10,100,1000 GRID_EXTRA=3000 HEADLINE= WARMUP=1s SUSTAIN=4s \
+step B-bulk-down GRID=1,10,100,1000 GRID_EXTRA=3000 HEADLINE=0 WARMUP=1s SUSTAIN=4s \
     MAX_SESSIONS=3000 REST=8s LEVEL_REST=8s
-step B-bulk-up GRID=1,10,100,1000 GRID_EXTRA=3000 HEADLINE= WARMUP=1s SUSTAIN=4s \
+step B-bulk-up GRID=1,10,100,1000 GRID_EXTRA=3000 HEADLINE=0 WARMUP=1s SUSTAIN=4s \
     MAX_SESSIONS=3000 REST=8s LEVEL_REST=8s
-step B-rr GRID=1000 SIZES=64,16384 FRACTIONS="0.5 0.8 1.0" HEADLINE= WARMUP=2s SUSTAIN=5s
+step B-rr GRID=1000 SIZES=64,16384 FRACTIONS="0.5 0.8 1.0" HEADLINE=0 WARMUP=2s SUSTAIN=5s
