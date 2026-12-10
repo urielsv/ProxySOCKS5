@@ -377,6 +377,7 @@ The log's notify callback sets `OP_WRITE` on the sink registration; `handle_writ
 | Path | Ring | Descriptor flags |
 |---|---|---|
 | `logsink_detach`, called after the loop stops | `log_detach(LOG_DETACH_FLUSH)` once the flags are restored, then unregister | Restored first, so the flush blocks |
+| Server shutdown | Drain through the selector within the shutdown budget, then use `logsink_detach_nowait` | Discard anything left at the deadline and restore the original flags |
 | `log_drain` → `LOG_DRAIN_ERROR` (`EPIPE`, `EBADF`) | `log_detach(LOG_DETACH_DISCARD)` | Untouched |
 | `selector_set_interest_key` fails, `POLLNVAL`, or `selector_destroy` with the sink registered | `log_detach(LOG_DETACH_DISCARD)` | Untouched: the number may already name another file, and keeping `O_NONBLOCK` stops later direct writes from blocking the loop |
 

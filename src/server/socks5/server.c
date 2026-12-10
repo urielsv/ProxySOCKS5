@@ -1,3 +1,5 @@
+/* Derived from reference/course-material/example/socks5nio.c by Juan F. Codagnone;
+ * rewritten and extended by the ProxySOCKS5 team. */
 #include "server.h"
 
 #include <errno.h>
@@ -61,10 +63,10 @@ static void listener_read(struct selector_key *key) {
         int fd = accept(key->fd, (struct sockaddr *)&address, &len);
         if (fd < 0) {
             int error = errno;
-            if (error == ECONNABORTED || error == EINTR) {
+            if (error == ECONNABORTED) {
                 continue;
             }
-            if (error == EAGAIN || error == EWOULDBLOCK) {
+            if (error == EINTR || error == EAGAIN || error == EWOULDBLOCK) {
                 return;
             }
             log_emit(LOG_LEVEL_WARN, "SOCKS listener paused after accept error %d", error);

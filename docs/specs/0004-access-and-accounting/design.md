@@ -387,7 +387,7 @@ state     DETACHED | ATTACHED | FAILED
 - **Query.** `accesslog_first(n)` is `next - min(n, next, capacity)`. `accesslog_get(seq)` succeeds while `next - seq <= capacity` and `seq < next`. A record stays queryable after it is drained, until it is overwritten. 0005 streams `LOG` by sequence number; a record overwritten mid-stream makes `accesslog_get` return false, and 0005 skips it.
 - **Attach/detach.** `accesslog_attach` saves `fcntl(fd, F_GETFL)`, adds `O_NONBLOCK`, and registers with `OP_NOOP` (or `OP_WRITE` when records are pending). `accesslog_detach` unregisters and restores the saved flags. The flags of stdout live on a file description shared with the parent shell, so restoring them matters when stdout is a terminal.
 
-Shutdown (FR-012) is driven by 0003's `main`: after stopping the sessions it keeps the loop running while `accesslog_pending()` is true, for at most 2 s, then calls `accesslog_detach`.
+Shutdown (FR-012) is driven by 0003's `main`: after stopping the sessions it keeps the loop running while the access or operational log has pending output, for at most 2 s total, then calls `accesslog_detach`.
 
 ### Lifetimes
 

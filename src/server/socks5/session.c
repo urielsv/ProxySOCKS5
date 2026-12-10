@@ -176,15 +176,16 @@ static unsigned submit_name(struct socks5_session *s, const char *name, uint16_t
 }
 
 static unsigned connect_result(struct socks5_session *s, enum connector_status status) {
-    if (s->connector.registered && s->attempt_fd != s->connector.fd) {
-        s->attempt_fd = s->connector.fd;
+    const int registered_fd = connector_registered_fd(&s->connector);
+    if (registered_fd >= 0 && s->attempt_fd != registered_fd) {
+        s->attempt_fd = registered_fd;
         ++s->references;
     }
     if (status == CONNECTOR_PENDING) {
         return CONNECTING;
     }
     if (status == CONNECTOR_FAILED) {
-        return fail_request(s, connector_failure_reply(&s->connector.tally));
+        return fail_request(s, connector_attempt_reply(&s->connector));
     }
 
     s->dest_fd = connector_take_fd(&s->connector);
@@ -502,7 +503,7 @@ static void arrive(unsigned state, struct selector_key *key) {
         const struct dissector *dissector = NULL;
         void *dissector_state = NULL;
         if (settings_bool(s->deps.access->settings, SETTING_DISSECTORS)) {
-            dissector = dissect_find((const struct sockaddr *)&s->connector.peer);
+            dissector = dissect_find(connector_peer(&s->connector));
             if (dissector != NULL && dissector->init != NULL) {
                 dissector_state = dissector->init();
                 if (dissector_state == NULL) {
@@ -672,8 +673,8 @@ static void record_session(struct socks5_session *s) {
         record.username_len = s->username_len;
     }
     fill_requested(&s->requested, &record.requested);
-    if (s->connected && s->connector.peer_len != 0) {
-        record.connected = (const struct sockaddr *)&s->connector.peer;
+    if (s->connected) {
+        record.connected = connector_peer(&s->connector);
     }
     accesslog_append(s->deps.access->log, &record);
 }
