@@ -1,9 +1,9 @@
 # Delivery
 
-`make dist` requires a clean, full-history checkout, Git, Make, tar, gzip,
+`make dist` requires a clean, full-history checkout, Git, Make, tar, gzip, Python 3,
 `sha256sum` or `shasum`, and the project's C build and test dependencies.
-On Ubuntu install `build-essential pkg-config check libsubunit-dev`. On macOS
-install the Xcode command-line tools and run `brew install pkg-config check`.
+On Ubuntu install `build-essential pkg-config check libsubunit-dev python3`. On macOS
+install the Xcode command-line tools and run `brew install pkg-config check python`.
 
 The command packs the current commit and its ancestry, then extracts that
 archive, checks the report and any installed diagram and README validators,

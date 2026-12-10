@@ -1,3 +1,8 @@
 # 9. Configuration instructions
 
-`socks5d` starts with authentication required and with management bound to loopback. Users and administrators are seeded with `-u` and `-a`, and every user, setting and counter lives in memory only. The running options and the settings table are included from the README and from the management protocol once those sections are the single source.
+Users, settings and counters live in memory only. Set the initial users and
+administrator when starting the server.
+
+```{.include section="Running" shift=1}
+README.md
+```

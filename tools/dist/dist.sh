@@ -6,7 +6,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 . "$script_dir/../lib/sha256.sh"
 
-for tool in git make tar gzip; do
+for tool in git make tar gzip python3; do
     command -v "$tool" >/dev/null || fail "Missing required tool: $tool"
 done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null ||
@@ -77,9 +77,7 @@ done
     jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
     make -j"$jobs" || fail 'Build failed.'
     make -j"$jobs" test || fail 'Tests failed.'
-    if [ -f tools/dist/check-readme.sh ]; then
-        sh tools/dist/check-readme.sh || fail 'README check failed.'
-    fi
+    sh tools/dist/check-readme.sh || fail 'README check failed.'
     changes=$(git status --porcelain=v1 --untracked-files=normal)
     [ -z "$changes" ] || fail "Build changed the extracted working tree:
 $changes"
