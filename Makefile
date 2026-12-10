@@ -87,7 +87,7 @@ LAB_WRAP  ?= none
 LAB_WRAPS := none gdbserver valgrind
 
 .PHONY: all hooks test conformance stress-smoke clean check-dep release debug asan tsan profile lint format \
-        format-check lab lab-down lab-tmux FORCE
+        format-check lab lab-down lab-tmux report FORCE
 
 all: hooks bin/socks5d bin/socks5ctl
 
@@ -193,6 +193,9 @@ conformance: all
 stress-smoke: all
 	SOCKS5D="$(abspath $(B)/bin/socks5d)" SOCKS5CTL="$(abspath $(B)/bin/socks5ctl)" \
 		PROFILE="$(PROFILE)" PYTHON="$(PYTHON)" sh tools/stress/smoke.sh
+
+report:
+	sh tools/report/build.sh
 
 lab:
 	@case "$(LAB_WRAP)" in none|gdbserver|valgrind) ;; \
