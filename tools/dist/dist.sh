@@ -72,9 +72,7 @@ done
     sh tools/report/check.sh || fail 'Report freshness failed.'
     # The diagram and README checks are provided by spec 0007 T3 and T5.
     if [ -f tools/diagrams/export.sh ] || [ -f docs/diagrams/export/exports.stamp ]; then
-        sh tools/lib/stamp.sh check docs/diagrams/export/exports.stamp \
-            --expect 'docs/diagrams/*.html' --expect 'docs/diagrams/export/*.svg' \
-            --expect 'docs/diagrams/export/*.png' || fail 'Diagram freshness failed.'
+        sh tools/diagrams/check.sh || fail 'Diagram freshness failed.'
     fi
     jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
     make -j"$jobs" || fail 'Build failed.'

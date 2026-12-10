@@ -14,6 +14,7 @@ A single `Makefile` at the root builds everything (C-002). Sources are discovere
 | `stress-smoke` | 500 sessions for 30 s (CI) |
 | `report` | Render `docs/report/report.pdf` and write `report.stamp` |
 | `lab`, `lab-down`, `lab-tmux` | The Docker Compose lab (ADR-0016) |
+| `diagrams` | Verify diagram sources and export SVG, PNG and the hash stamp |
 | `dist` | The delivery tarball check (ADR-0013) |
 | `clean` | Remove `build/` and `bin/` |
 

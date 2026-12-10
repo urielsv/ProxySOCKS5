@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SOCKS5 CONNECT by hostname</title>
+  <style>
+    body { margin: 0; background: #f5f5f5; color: #2d3142; font-family: system-ui, sans-serif; }
+    main { max-width: 960px; margin: 32px auto; padding: 0 16px; }
+    h1 { font: normal 32px Georgia, serif; }
+    .diagram-container { overflow-x: auto; }
+    svg { display: block; width: 100%; min-width: 960px; }
+    text { fill: #2d3142; font: 14px system-ui, sans-serif; }
+    .name { font-weight: 650; font-size: 16px; }
+    .detail { fill: #4f5d75; font: 13px ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+<main>
+<h1>SOCKS5 CONNECT by hostname</h1>
+<div class="diagram-container">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 820" role="img" aria-labelledby="connect-request-sequence-title connect-request-sequence-desc">
+<title id="connect-request-sequence-title">SOCKS5 CONNECT by hostname</title>
+<desc id="connect-request-sequence-desc">The client negotiates authentication. The proxy resolves the hostname, retries a refused address and relays to the next candidate.</desc>
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" markerWidth="8" markerHeight="8" refX="9" refY="5" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#4f5d75"/>
+  </marker>
+</defs>
+<rect x="0" y="0" width="960" height="820" fill="#f5f5f5"/>
+<polyline points="96,54 96,780" fill="none" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="288,54 288,780" fill="none" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="480,54 480,780" fill="none" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="672,54 672,780" fill="none" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="864,54 864,780" fill="none" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="96,86 288,86" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="162.4" y="67" width="59.2" height="17" fill="#f5f5f5"/><text class="detail" x="192.0" y="80" text-anchor="middle">05 01 02</text>
+<polyline points="288,130 96,130" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<rect x="173.5" y="111" width="37.0" height="17" fill="#f5f5f5"/><text class="detail" x="192.0" y="124" text-anchor="middle">05 02</text>
+<polyline points="96,174 288,174" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="118.0" y="155" width="148.0" height="17" fill="#f5f5f5"/><text class="detail" x="192.0" y="168" text-anchor="middle">RFC 1929 credentials</text>
+<polyline points="288,218 96,218" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<rect x="173.5" y="199" width="37.0" height="17" fill="#f5f5f5"/><text class="detail" x="192.0" y="212" text-anchor="middle">01 00</text>
+<polyline points="96,262 288,262" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="129.1" y="243" width="125.80000000000001" height="17" fill="#f5f5f5"/><text class="detail" x="192.0" y="256" text-anchor="middle">CONNECT · ATYP 03</text>
+<polyline points="288,306 480,306" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="328.5" y="287" width="111.0" height="17" fill="#f5f5f5"/><text class="detail" x="384.0" y="300" text-anchor="middle">Submit hostname</text>
+<polyline points="480,350 672,350" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="527.9" y="331" width="96.2" height="17" fill="#f5f5f5"/><text class="detail" x="576.0" y="344" text-anchor="middle">getaddrinfo()</text>
+<polyline points="672,394 480,394" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<rect x="527.9" y="375" width="96.2" height="17" fill="#f5f5f5"/><text class="detail" x="576.0" y="388" text-anchor="middle">Two addresses</text>
+<polyline points="480,438 288,438" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<rect x="321.1" y="419" width="125.80000000000001" height="17" fill="#f5f5f5"/><text class="detail" x="384.0" y="432" text-anchor="middle">Completion + wake</text>
+<polyline points="288,482 864,482" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="487.2" y="463" width="177.60000000000002" height="17" fill="#f5f5f5"/><text class="detail" x="576.0" y="476" text-anchor="middle">Connect to first address</text>
+<polyline points="864,526 288,526" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<rect x="509.4" y="507" width="133.20000000000002" height="17" fill="#f5f5f5"/><text class="detail" x="576.0" y="520" text-anchor="middle">Connection refused</text>
+<polyline points="288,570 864,570" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="490.9" y="551" width="170.20000000000002" height="17" fill="#f5f5f5"/><text class="detail" x="576.0" y="564" text-anchor="middle">Connect to next address</text>
+<polyline points="864,614 288,614" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<rect x="516.8" y="595" width="118.4" height="17" fill="#f5f5f5"/><text class="detail" x="576.0" y="608" text-anchor="middle">Connect succeeds</text>
+<polyline points="288,658 96,658" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)" stroke-dasharray="5 4"/>
+<rect x="169.8" y="639" width="44.400000000000006" height="17" fill="#f5f5f5"/><text class="detail" x="192.0" y="652" text-anchor="middle">REP 00</text>
+<polyline points="96,702 864,702" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="406.0" y="683" width="148.0" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="696" text-anchor="middle">Relay data via proxy</text>
+<polyline points="96,746 864,746" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="369.0" y="727" width="222.0" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="740" text-anchor="middle">FIN after buffered bytes drain</text>
+<rect x="12" y="12" width="168" height="42" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="96.0" y="38.0" text-anchor="middle">SOCKS client</text>
+<rect x="204" y="12" width="168" height="42" rx="8" fill="#f5f5f5" stroke="#bf4520"/>
+<text class="name" x="288.0" y="38.0" text-anchor="middle">Proxy</text>
+<rect x="396" y="12" width="168" height="42" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="480.0" y="38.0" text-anchor="middle">Resolver pool</text>
+<rect x="588" y="12" width="168" height="42" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="672.0" y="38.0" text-anchor="middle">DNS</text>
+<rect x="780" y="12" width="168" height="42" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="864.0" y="38.0" text-anchor="middle">Destination</text>
+<text class="detail" x="480" y="800" text-anchor="middle">The reverse stream stays open until its FIN; close records the access result.</text>
+</svg>
+</div>
+</main>
+</body>
+</html>

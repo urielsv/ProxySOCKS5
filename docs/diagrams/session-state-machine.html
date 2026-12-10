@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SOCKS5 session state machine</title>
+  <style>
+    body { margin: 0; background: #f5f5f5; color: #2d3142; font-family: system-ui, sans-serif; }
+    main { max-width: 960px; margin: 32px auto; padding: 0 16px; }
+    h1 { font: normal 32px Georgia, serif; }
+    .diagram-container { overflow-x: auto; }
+    svg { display: block; width: 100%; min-width: 960px; }
+    text { fill: #2d3142; font: 14px system-ui, sans-serif; }
+    .name { font-weight: 650; font-size: 14px; }
+    .detail { fill: #4f5d75; font: 12px ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+<main>
+<h1>SOCKS5 session state machine</h1>
+<div class="diagram-container">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" role="img" aria-labelledby="session-state-machine-title session-state-machine-desc">
+<title id="session-state-machine-title">SOCKS5 session state machine</title>
+<desc id="session-state-machine-desc">The successful SOCKS5 path crosses negotiation, authentication, connection and relay. A failure reply drains before linger and close.</desc>
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" markerWidth="8" markerHeight="8" refX="9" refY="5" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#4f5d75"/>
+  </marker>
+</defs>
+<rect x="0" y="0" width="960" height="470" fill="#f5f5f5"/>
+<polyline points="280,68 344,68" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="616,68 680,68" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="808,112 808,156" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="680,200 616,200" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="344,200 280,200" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="152,244 152,288" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="280,332 344,332" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<polyline points="680,332 616,332" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="24" y="24" width="256" height="88" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="152.0" y="48" text-anchor="middle">HELLO_READ → HELLO_WRITE</text><text class="detail" x="152.0" y="68" text-anchor="middle">Client read, then write</text><text class="detail" x="152.0" y="86" text-anchor="middle">Handshake deadline</text>
+<rect x="344" y="24" width="272" height="88" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="480.0" y="48" text-anchor="middle">AUTH_READ → AUTH_WRITE</text><text class="detail" x="480.0" y="68" text-anchor="middle">Client read, then write</text><text class="detail" x="480.0" y="86" text-anchor="middle">Handshake deadline · method 02</text>
+<rect x="680" y="24" width="256" height="88" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="808.0" y="48" text-anchor="middle">REQUEST_READ</text><text class="detail" x="808.0" y="68" text-anchor="middle">Client read · handshake deadline</text>
+<rect x="680" y="156" width="256" height="88" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="808.0" y="180" text-anchor="middle">RESOLVING</text><text class="detail" x="808.0" y="200" text-anchor="middle">Completion notification</text><text class="detail" x="808.0" y="218" text-anchor="middle">Resolve deadline · names only</text>
+<rect x="344" y="156" width="272" height="88" rx="8" fill="#f5f5f5" stroke="#bf4520"/>
+<text class="name" x="480.0" y="180" text-anchor="middle">CONNECTING</text><text class="detail" x="480.0" y="200" text-anchor="middle">Destination write readiness</text><text class="detail" x="480.0" y="218" text-anchor="middle">Connect deadline</text>
+<rect x="24" y="156" width="256" height="88" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="152.0" y="180" text-anchor="middle">REPLY_WRITE</text><text class="detail" x="152.0" y="200" text-anchor="middle">Client write · handshake deadline</text>
+<rect x="24" y="288" width="256" height="88" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="152.0" y="312" text-anchor="middle">RELAY</text><text class="detail" x="152.0" y="332" text-anchor="middle">Two-way reads and writes</text><text class="detail" x="152.0" y="350" text-anchor="middle">Relay idle deadline</text>
+<rect x="344" y="288" width="272" height="88" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="480.0" y="312" text-anchor="middle">DONE</text><text class="detail" x="480.0" y="332" text-anchor="middle">EOF, timeout or interruption</text><text class="detail" x="480.0" y="350" text-anchor="middle">Release keys and sockets</text>
+<rect x="680" y="288" width="256" height="88" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="808.0" y="312" text-anchor="middle">FAIL_WRITE → LINGER</text><text class="detail" x="808.0" y="332" text-anchor="middle">Write, then read and discard</text><text class="detail" x="808.0" y="350" text-anchor="middle">Shared 10 s failure deadline</text>
+<text class="label" x="480" y="409" text-anchor="middle">Method 00 skips authentication. An IP request skips RESOLVING.</text>
+<text class="label" x="480" y="433" text-anchor="middle">A replyable error enters FAIL_WRITE; draining and linger end at DONE.</text>
+</svg>
+</div>
+</main>
+</body>
+</html>

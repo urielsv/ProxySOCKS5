@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="event-loop-layers-title event-loop-layers-desc" id="event-loop-layers-root">
+        <title id="event-loop-layers-title">Module layers of the event-loop core</title>
+        <desc id="event-loop-layers-desc">Layer stack showing programs on top of core (selector, stm, resolver, logsink), which sits on common (buffer, parser, netutil, cli, log), which sits on POSIX; includes point down and callbacks point up through registered function pointers.</desc>
+        <defs>
+      <style>#event-loop-layers-root { --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-accent:  #bf4520;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace; }
+      #event-loop-layers-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #event-loop-layers-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#event-loop-layers-root .diagram-container { overflow-x: visible; }
+}</style>
+          <marker id="event-loop-layers-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="event-loop-layers-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+          <marker id="event-loop-layers-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+          <marker id="event-loop-layers-arrow-open" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polyline points="0 0, 8 3, 0 6" fill="none" stroke="#4f5d75" stroke-width="1.2"/></marker>
+        </defs>
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+<line x1="80" y1="56" x2="80" y2="328" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#event-loop-layers-arrow)"/>
+<line x1="880" y1="328" x2="880" y2="56" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#event-loop-layers-arrow)"/>
+<rect x="100" y="48" width="760" height="72" fill="#f5f5f5"/>
+<rect x="100" y="48" width="760" height="72" fill="#2d3142" stroke="#2d3142" stroke-width="1" stroke-dasharray="4,3" fill-opacity="0.02" stroke-opacity="0.20"/>
+<text x="116" y="88" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start" letter-spacing="0.14em">L4</text>
+<text x="164" y="90" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist', system-ui, sans-serif">Programs</text>
+<text x="320" y="89" fill="#2d3142" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">server/main.c · socks5/ · mgmt/ · client/</text>
+<text x="844" y="89" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">specs 0003 to 0005</text>
+<rect x="100" y="120" width="760" height="72" fill="#f5f5f5"/>
+<rect x="100" y="120" width="760" height="72" fill="#bf4520" stroke="#bf4520" stroke-width="1" fill-opacity="0.08"/>
+<text x="116" y="160" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start" letter-spacing="0.14em">L3</text>
+<text x="164" y="162" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist', system-ui, sans-serif">core/</text>
+<text x="320" y="161" fill="#2d3142" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">selector · stm · resolver · logsink</text>
+<text x="844" y="161" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">poll, self-pipe, deadlines, threads</text>
+<rect x="100" y="192" width="760" height="72" fill="#f5f5f5"/>
+<rect x="100" y="192" width="760" height="72" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<text x="116" y="232" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start" letter-spacing="0.14em">L2</text>
+<text x="164" y="234" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist', system-ui, sans-serif">common/</text>
+<text x="320" y="233" fill="#2d3142" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">buffer · parser · netutil · cli · log</text>
+<text x="844" y="233" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">pure code, no event loop</text>
+<rect x="100" y="264" width="760" height="72" fill="#f5f5f5"/>
+<rect x="100" y="264" width="760" height="72" fill="#2d3142" stroke="#4f5d75" stroke-width="1" fill-opacity="0.05"/>
+<text x="116" y="304" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start" letter-spacing="0.14em">L1</text>
+<text x="164" y="306" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist', system-ui, sans-serif">POSIX.1-2008</text>
+<text x="320" y="305" fill="#2d3142" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">poll · pipe · fcntl · pthread · getaddrinfo</text>
+<text x="844" y="305" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="end">kernel and libc</text>
+<rect x="16" y="186" width="56" height="12" rx="2" fill="#f5f5f5"/>
+<text x="44.0" y="195" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">INCLUDES</text>
+<rect x="888" y="186" width="64" height="12" rx="2" fill="#f5f5f5"/>
+<text x="920.0" y="195" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CALLBACKS</text>
+<text x="100" y="372" fill="#2d3142" font-size="14" font-style="italic" font-family="'Instrument Serif', 'Noto Serif', serif" text-anchor="start">Includes point down only. A lower layer reaches a higher one only through function</text>
+<text x="100" y="390" fill="#2d3142" font-size="14" font-style="italic" font-family="'Instrument Serif', 'Noto Serif', serif" text-anchor="start">pointers the higher layer registers: fd_handler, state_definition, the wake handler, log notify.</text>
+      </svg>

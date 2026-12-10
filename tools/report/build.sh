@@ -166,11 +166,12 @@ pinned | path)
     REPORT_DEPS=$deps render "$tmp/report.pdf"
     ;;
 docker)
+    # Pandoc stages Typst media under its working directory.
     # shellcheck disable=SC2086
     docker run --rm --network none --user "$(id -u):$(id -g)" \
-        -e SOURCE_DATE_EPOCH -e TZ=UTC -e REPORT_DEPS=/out/deps -e HOME=/out \
-        -v "$ROOT:/data:ro" -v "$tmp:/out" -w /data \
-        --entrypoint pandoc "$REPORT_IMAGE" \
+        -e SOURCE_DATE_EPOCH -e TZ=UTC -e REPORT_DEPS=/out/deps -e HOME=/out -e TMPDIR=/out \
+        -v "$ROOT:/data:ro" -v "$tmp:/out" -w /out \
+        --entrypoint sh "$REPORT_IMAGE" -ec 'ln -s /data/* .; exec pandoc "$@"' sh \
         --from=markdown+raw_attribute --metadata-file=docs/report/metadata.yaml \
         --template=tools/report/template.typ --lua-filter=tools/report/include.lua \
         --resource-path=.:docs/report --pdf-engine=typst \

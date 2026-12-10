@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 804" role="img" aria-labelledby="s5mp-message-examples-title s5mp-message-examples-desc" id="s5mp-message-examples-root">
+<title id="s5mp-message-examples-title">S5MP commands and replies</title>
+<desc id="s5mp-message-examples-desc">A management client logs in and exchanges single-line and dot-terminated replies with the management listener.</desc>
+<defs>
+      <style>#s5mp-message-examples-root { color: #2d3142; font-family: system-ui, sans-serif; }
+      #s5mp-message-examples-root .diagram-container { overflow-x: auto; }
+      #s5mp-message-examples-root text { fill: #2d3142; font: 14px system-ui, sans-serif; }
+      #s5mp-message-examples-root .name { font-weight: 650; font-size: 16px; }
+      #s5mp-message-examples-root .detail { fill: #4f5d75; font: 13px ui-monospace, monospace; }</style>
+  <marker id="s5mp-message-examples-arrow" viewBox="0 0 10 10" markerWidth="8" markerHeight="8" refX="9" refY="5" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#4f5d75"/>
+  </marker>
+</defs>
+<rect x="0" y="0" width="960" height="804" fill="#f5f5f5"/>
+<polyline points="240,54 240,764" fill="none" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="720,54 720,764" fill="none" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="5 4"/>
+<polyline points="720,86 240,86" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)" stroke-dasharray="5 4"/>
+<rect x="398.6" y="67" width="162.8" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="80" text-anchor="middle">+OK S5MP/1 1.0.0 ready</text>
+<polyline points="240,129 720,129" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)"/>
+<rect x="398.6" y="110" width="162.8" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="123" text-anchor="middle">LOGIN root s3cret pass</text>
+<polyline points="720,172 240,172" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)" stroke-dasharray="5 4"/>
+<rect x="420.8" y="153" width="118.4" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="166" text-anchor="middle">+OK welcome root</text>
+<polyline points="240,215 720,215" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)"/>
+<rect x="454.1" y="196" width="51.800000000000004" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="209" text-anchor="middle">METRICS</text>
+<polyline points="720,258 240,258" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)" stroke-dasharray="5 4"/>
+<rect x="468.9" y="239" width="22.200000000000003" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="252" text-anchor="middle">+OK</text>
+<polyline points="720,301 240,301" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)" stroke-dasharray="5 4"/>
+<rect x="413.4" y="282" width="133.20000000000002" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="295" text-anchor="middle">connect_attempts 0</text>
+<polyline points="720,344 240,344" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)" stroke-dasharray="5 4"/>
+<rect x="476.3" y="325" width="7.4" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="338" text-anchor="middle">.</text>
+<polyline points="240,387 720,387" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)"/>
+<rect x="394.9" y="368" width="170.20000000000002" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="381" text-anchor="middle">SET connect-timeout bad</text>
+<polyline points="720,430 240,430" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)" stroke-dasharray="5 4"/>
+<rect x="369.0" y="411" width="222.0" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="424" text-anchor="middle">-ERR INVALID</text>
+<polyline points="240,473 720,473" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)"/>
+<rect x="387.5" y="454" width="185.0" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="467" text-anchor="middle">USER ADD bob user hunter2</text>
+<polyline points="720,516 240,516" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)" stroke-dasharray="5 4"/>
+<rect x="468.9" y="497" width="22.200000000000003" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="510" text-anchor="middle">+OK</text>
+<polyline points="240,559 720,559" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)"/>
+<rect x="461.5" y="540" width="37.0" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="553" text-anchor="middle">LOG 2</text>
+<polyline points="720,602 240,602" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)" stroke-dasharray="5 4"/>
+<rect x="431.9" y="583" width="96.2" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="596" text-anchor="middle">+OK 0 records</text>
+<polyline points="720,645 240,645" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)" stroke-dasharray="5 4"/>
+<rect x="476.3" y="626" width="7.4" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="639" text-anchor="middle">.</text>
+<polyline points="240,688 720,688" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)"/>
+<rect x="465.2" y="669" width="29.6" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="682" text-anchor="middle">QUIT</text>
+<polyline points="720,731 240,731" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#s5mp-message-examples-arrow)" stroke-dasharray="5 4"/>
+<rect x="454.1" y="712" width="51.800000000000004" height="17" fill="#f5f5f5"/><text class="detail" x="480.0" y="725" text-anchor="middle">+OK bye</text>
+<rect x="156" y="12" width="168" height="42" rx="8" fill="#f5f5f5" stroke="#4f5d75"/>
+<text class="name" x="240.0" y="38.0" text-anchor="middle">S5MP client</text>
+<rect x="636" y="12" width="168" height="42" rx="8" fill="#f5f5f5" stroke="#bf4520"/>
+<text class="name" x="720.0" y="38.0" text-anchor="middle">S5MP server</text>
+<text class="detail" x="480" y="784" text-anchor="middle">METRICS body excerpt; every wire line ends with CRLF.</text>
+</svg>

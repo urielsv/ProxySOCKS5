@@ -8,14 +8,14 @@ export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
 fixture=$work/repo
 mkdir -p "$fixture/src" "$fixture/tools/report" "$fixture/docs/report" \
-    "$fixture/tools/lib" "$fixture/tools/dist" "$fixture/docs/diagrams/export"
+    "$fixture/tools/diagrams" "$fixture/tools/dist" "$fixture/docs/diagrams/export"
 cd "$fixture"
 git init -q -b delivery
 printf '/dist/\n/bin/\n' >.gitignore
 touch README.md LICENSE src/placeholder docs/report/report.pdf
 printf 'test -f docs/report/fresh\n' >tools/report/check.sh
 touch docs/report/fresh docs/diagrams/export/exports.stamp
-printf 'test -f "$2" && test ! -f stale-diagram\n' >tools/lib/stamp.sh
+printf 'test -f docs/diagrams/export/exports.stamp && test ! -f stale-diagram\n' >tools/diagrams/check.sh
 printf 'test -x bin/socks5d && test ! -f invalid-readme\n' >tools/dist/check-readme.sh
 cat >Makefile <<'MAKE'
 all:
