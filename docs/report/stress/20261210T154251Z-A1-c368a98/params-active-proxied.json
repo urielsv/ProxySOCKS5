@@ -1,0 +1,32 @@
+{
+  "test": "A1",
+  "variant": "active",
+  "mode": "hold",
+  "direct": false,
+  "proxy": "127.0.0.1:21080",
+  "dest": [
+    "127.0.0.1:19001",
+    "127.0.0.1:19002",
+    "127.0.0.1:19003",
+    "127.0.0.1:19004"
+  ],
+  "src": [
+    "127.0.0.1:0"
+  ],
+  "target": 1200,
+  "step": 200,
+  "open_rate": 500,
+  "step_hold_s": 3,
+  "continue": false,
+  "expect_cap": 1000,
+  "payload": 1024,
+  "interval_s": 0.0625,
+  "duration_s": 0,
+  "reps": 3,
+  "seed": 1,
+  "handshake_p99_ms": 1000,
+  "echo_p99_ms": 100,
+  "lag_p99_ms": 10,
+  "core_max": 80,
+  "ref_ratio": 1.5
+}

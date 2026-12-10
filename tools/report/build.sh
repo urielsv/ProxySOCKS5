@@ -19,17 +19,17 @@ toolchain_bin() {
 }
 
 lint_sections() {
-    expected="01-contents.md|# 1. Table of contents
-02-protocols.md|# 2. Detailed description of the protocols and applications
-03-problems.md|# 3. Problems found during design and implementation
-04-limitations.md|# 4. Limitations
-05-extensions.md|# 5. Possible extensions
-06-conclusions.md|# 6. Conclusions
-07-test-examples.md|# 7. Test examples
-08-installation.md|# 8. Detailed installation guide
-09-configuration.md|# 9. Configuration instructions
-10-configuration-examples.md|# 10. Configuration and monitoring examples
-11-design.md|# 11. Design document (architecture)"
+    expected="01-contents.md|# 1. Índice
+02-protocols.md|# 2. Descripción detallada de los protocolos y aplicaciones
+03-problems.md|# 3. Problemas encontrados durante el diseño y la implementación
+04-limitations.md|# 4. Limitaciones de la aplicación
+05-extensions.md|# 5. Posibles extensiones
+06-conclusions.md|# 6. Conclusiones
+07-test-examples.md|# 7. Ejemplos de prueba
+08-installation.md|# 8. Guía de instalación detallada
+09-configuration.md|# 9. Instrucciones de configuración
+10-configuration-examples.md|# 10. Ejemplos de configuración y monitoreo
+11-design.md|# 11. Documento de diseño del proyecto"
     printf '%s\n' "$expected" | while IFS= read -r pair; do
         file=${pair%%|*}
         heading=${pair#*|}

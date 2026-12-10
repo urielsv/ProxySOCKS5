@@ -27,3 +27,4 @@ Why the project is shaped the way it is. Format and the bar for writing one: `.a
 | [0021](0021-session-state-machine.md) | Session state machine with per-phase deadlines and a lingering close |
 | [0022](0022-dissector-read-tap.md) | Dissectors tap relay bytes on the read path, behind a fixed interface |
 | [0023](0023-single-non-recursive-makefile.md) | One non-recursive Makefile with build profiles |
+| [0024](0024-report-in-spanish.md) | The report is written in Spanish for readers outside the project |

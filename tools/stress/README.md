@@ -38,6 +38,8 @@ ALLOW_UNPINNED=1 TARGET=200 STEP=100 STEP_HOLD=3s REPS=1 tools/stress/run.sh A1
 | `OPEN_RATE` | Skip the A0 lookup and ramp at this many sessions per second |
 | `RR_CAPACITY` | B-rr capacity in MiB/s instead of the latest B-bulk-down run |
 | `RUN_PURPOSE` | Goes into `README.md` |
+| `LOADGEN_FLAGS` | Extra `loadgen run` flags for every pass, for example `-lag-p99 50ms`; loadgen records the thresholds in `params.json` |
+| `REST`, `LEVEL_REST` | loadgen's minimum pause between repetitions and between points (5 s). macOS has no TIME-WAIT count for loadgen, so a longer pause stands in for the drain |
 
 On macOS the runner never pins. It labels the run `development` (`env.json` `overrides` and the `README.md` topology), because the reference platform is Linux (ADR-0011). Only Linux runs on the reference host go into the report.
 
@@ -122,7 +124,9 @@ See [profiling](../profile/README.md) for the on-demand profile service.
 
 ## Report measurements (0006/T13)
 
-Run this sequence from a clean checkout on the reference Linux host after applying the tuning above.
+`tools/stress/timeboxed.sh` runs the six tests in order with three repetitions and shortened holds, grids and windows, so the whole sequence takes about 50 minutes. It is sized for a host without tuning, and it resumes from a named test (`tools/stress/timeboxed.sh B-bulk-down`). The recorded runs in `docs/report/stress/` come from it.
+
+For the full-length method, run this sequence from a clean checkout on the reference Linux host after applying the tuning above.
 Keep the same release revision and the default three repetitions throughout;
 A1 and A2 read the latest A0 rate, the bulk grid reads the latest A2 capacity,
 and B-rr reads the bulk capacity.

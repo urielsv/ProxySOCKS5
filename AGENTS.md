@@ -10,7 +10,7 @@ Every spec, ticket and change respects these. A change that cannot is escalated 
 2. **Non-blocking, always.** Every socket read, write, connect and accept goes through the selector by subscription. Partial reads and writes are the normal case. Breaking this fails the whole assignment (`C-005`, `NFR-007`).
 3. **C11 + POSIX.1-2008.** `-std=c11 -pedantic`, `_POSIX_C_SOURCE 200809L`, built with `make`. Third-party code needs course-staff approval first (`C-003`).
 4. **Secure by default.** Auth required, management on loopback, passwords hashed, inputs validated at every trust boundary, no secrets in logs (`NFR-011`, ADR-0007, ADR-0008).
-5. **English everywhere**, except the untouched files in `reference/course-material/`.
+5. **English everywhere**, except the untouched files in `reference/course-material/` and the report in `docs/report/`, which is in Spanish (ADR-0024).
 6. **Decisions are written down.** Trade-offs go in `docs/adr/`; anything beyond the statement is tagged `origin: team` in `docs/requirements/`; deferred ideas go in `docs/extensions.md`.
 
 ## Where things live

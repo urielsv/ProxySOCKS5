@@ -110,8 +110,10 @@ run_a0() {
 run_a1() {
     RATE=$(open_rate)
     for variant in idle active; do
-        hold_variant "$variant" -target "$TARGET" -step "$STEP" -step-hold "$STEP_HOLD" \
-            -expect-cap "$EXPECT_CAP"
+        # The direct pass has no cap to meet; with -expect-cap it fails at 1200 and stops its repetitions.
+        STRESS_PROXIED_FLAGS="-expect-cap $EXPECT_CAP"
+        hold_variant "$variant" -target "$TARGET" -step "$STEP" -step-hold "$STEP_HOLD"
+        STRESS_PROXIED_FLAGS=''
     done
 }
 

@@ -1,4 +1,4 @@
-# 1. Table of contents
+# 1. Índice
 
 ```{=typst}
 #outline(title: none, depth: 2)

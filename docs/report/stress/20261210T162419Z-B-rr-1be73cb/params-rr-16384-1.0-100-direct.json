@@ -1,0 +1,36 @@
+{
+  "levels": [
+    100
+  ],
+  "rate_per_session": 640,
+  "sustain_s": 5,
+  "test": "B-rr",
+  "variant": "rr-16384-1.0",
+  "mode": "rr",
+  "direct": true,
+  "dest": [
+    "127.0.0.1:19001",
+    "127.0.0.1:19002",
+    "127.0.0.1:19003",
+    "127.0.0.1:19004"
+  ],
+  "src": [
+    "127.0.0.1:0"
+  ],
+  "target": 0,
+  "step": 0,
+  "open_rate": 500,
+  "step_hold_s": 30,
+  "continue": false,
+  "expect_cap": null,
+  "payload": 16384,
+  "interval_s": 10,
+  "duration_s": 0,
+  "reps": 3,
+  "seed": 1,
+  "handshake_p99_ms": 1000,
+  "echo_p99_ms": 100,
+  "lag_p99_ms": 50,
+  "core_max": 80,
+  "ref_ratio": 1.5
+}

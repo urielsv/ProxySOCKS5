@@ -1,18 +1,20 @@
 title: "ProxySOCKS5"
-subtitle: "SOCKSv5 proxy, management protocol and client"
+subtitle: "Servidor proxy SOCKSv5, protocolo de administración y cliente"
 course: "Protocolos de Comunicación, ITBA"
 term: "2026/2"
-group: 0
-delivery: "First delivery"
+group: 16
+delivery: "Primera entrega"
 date: "2026-12-10"
 members:
   - name: "Santiago Cibeira"
-    id: "pending"
+    id: "64560"
   - name: "Maria Otegui"
-    id: "pending"
+    id: "61204"
   - name: "Matias Rinaldo"
-    id: "pending"
+    id: "60357"
   - name: "Uriel Sosa Vazquez"
-    id: "pending"
-lang: en
+    id: "63250"
+  - name: "Bartolomé Sala"
+    id: "64556"
+lang: es
 papersize: a4
