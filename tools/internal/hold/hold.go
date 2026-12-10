@@ -59,6 +59,7 @@ type Config struct {
 	Variant                  string
 	Out                      string
 	Commit                   string
+	LevelRest                time.Duration // pause between points of modes that close their sessions
 	Reference                string
 	HandshakeP99             time.Duration
 	EchoP99                  time.Duration
@@ -125,6 +126,10 @@ func Run(ctx context.Context, cfg Config) (code int, msg string) {
 	}
 	var failed, invalid, interrupted bool
 	passes := make(map[int]int)
+	twBaseline, _ := hostinfo.TimeWait("", 0)
+	rest := func(minimum time.Duration) {
+		restUntilDrained(ctx, minimum, twBaseline, func() (int, bool) { return hostinfo.TimeWait("", 0) }, sleepFor)
+	}
 	for rep := 1; rep <= cfg.Reps; rep++ {
 		if ctx.Err() != nil {
 			interrupted = true
@@ -167,12 +172,16 @@ func Run(ctx context.Context, cfg Config) (code int, msg string) {
 			if cfg.Mode == "hold" && len(seq) == 0 && cfg.Continue && cfg.Duration == 0 {
 				seq = append(seq, n+cfg.Step)
 			}
+			// Other modes close every session at the end of a point.
+			if cfg.Mode != "hold" && len(seq) > 0 && cfg.LevelRest > 0 {
+				rest(cfg.LevelRest)
+			}
 		}
 		if interrupted || (cfg.Mode == "hold" && failed) {
 			break
 		}
 		if rep < cfg.Reps && cfg.Rest > 0 {
-			_, _ = sched.SleepUntil(ctx, time.Now().Add(cfg.Rest))
+			rest(cfg.Rest)
 		}
 	}
 	if cfg.Mode == "churn" {
@@ -196,6 +205,30 @@ func Run(ctx context.Context, cfg Config) (code int, msg string) {
 	}
 }
 
+// restUntilDrained sleeps minimum, then polls TIME-WAIT once a second until it is within 1 % of
+// baseline (at least one socket) or 120 s have passed since the rest began (0006 criterion 34).
+// Without a count on this platform the minimum is the whole rest.
+func restUntilDrained(ctx context.Context, minimum time.Duration, baseline int, sample func() (int, bool), sleep func(context.Context, time.Duration) bool) {
+	const poll, ceiling = time.Second, 120 * time.Second
+	if minimum > 0 && !sleep(ctx, minimum) {
+		return
+	}
+	allowance := max(1, baseline/100)
+	for elapsed := minimum; elapsed < ceiling; elapsed += poll {
+		if n, ok := sample(); !ok || n <= baseline+allowance {
+			return
+		}
+		if !sleep(ctx, poll) {
+			return
+		}
+	}
+}
+
+func sleepFor(ctx context.Context, d time.Duration) bool {
+	_, ok := sched.SleepUntil(ctx, time.Now().Add(d))
+	return ok
+}
+
 func validate(cfg Config) string {
 	if cfg.Out == "" {
 		return "hold: -out is required"
@@ -203,7 +236,7 @@ func validate(cfg Config) string {
 	if len(cfg.Dests) == 0 {
 		return "hold: -dest is required"
 	}
-	if cfg.Reps < 1 || cfg.Rest < 0 || cfg.HandshakeP99 <= 0 || cfg.EchoP99 <= 0 || cfg.LagP99 <= 0 {
+	if cfg.Reps < 1 || cfg.Rest < 0 || cfg.LevelRest < 0 || cfg.HandshakeP99 <= 0 || cfg.EchoP99 <= 0 || cfg.LagP99 <= 0 {
 		return "run: repetitions and thresholds must be positive and rest nonnegative"
 	}
 	if cfg.Mode != "hold" {

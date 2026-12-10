@@ -32,7 +32,8 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	variant := fs.String("variant", "", "variant name")
 	out := fs.String("out", "", "run directory")
 	reps := fs.Int("reps", 1, "repetitions of the ramp")
-	rest := fs.Duration("rest", 5*time.Second, "pause between repetitions")
+	rest := fs.Duration("rest", 5*time.Second, "minimum pause between repetitions, then until TIME-WAIT drains")
+	levelRest := fs.Duration("level-rest", 0, "minimum pause between bulk, rr or churn points, then until TIME-WAIT drains")
 	seed := fs.Int64("seed", 1, "phase seed")
 	proxyPID := fs.Int("proxy-pid", 0, "proxy process ID for telemetry")
 	mockStats := fs.String("mock-stats", "", "mock stats addresses, comma-separated")
@@ -133,7 +134,7 @@ func runMode(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		Proxy: proxyAddr, ProxyPID: *proxyPID, MockStats: statsAddrs, Dests: dests, Srcs: srcs, User: user, Pass: pass,
 		Target: *target, Step: *step, OpenRate: *openRate, StepHold: *stepHold,
 		Duration: dur, Continue: *cont, ExpectCap: capPtr, Payload: *payloadN,
-		Interval: *interval, Reps: *reps, Rest: *rest, Seed: *seed,
+		Interval: *interval, Reps: *reps, Rest: *rest, LevelRest: *levelRest, Seed: *seed,
 		Test: *testName, Variant: *variant, Out: *out, Reference: *reference,
 		HandshakeP99: *handshake, EchoP99: *echo, LagP99: *lag,
 		CoreMax: *coreMax, RefRatio: *refRatio,
