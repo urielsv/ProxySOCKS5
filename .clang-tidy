@@ -1,0 +1,22 @@
+---
+# Disabled checks, one reason each:
+# bugprone-easily-swappable-parameters: (fd, len)-style signatures are the POSIX idiom.
+# misc-include-cleaner: wants internal libc headers instead of the POSIX ones C-001 names.
+# misc-no-recursion: close callbacks re-enter selector_unregister_fd by design; depth is bounded.
+# clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling: wants Annex K
+#   memcpy_s, which neither glibc nor macOS provides and C-001 does not allow.
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  performance-*,
+  portability-*,
+  misc-*,
+  -bugprone-easily-swappable-parameters,
+  -misc-include-cleaner,
+  -misc-no-recursion,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+WarningsAsErrors: '*'
+HeaderFilterRegex: '^src/'
+...

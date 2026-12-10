@@ -128,11 +128,15 @@ static void capture_err(void *ctx, const char *line, size_t len) {
     fake->error[fake->error_len++] = '\n';
 }
 
+/* Long enough for a step under valgrind; only a server that never greets waits it out. */
+static unsigned step_timeout_ms(const struct exchange *script) {
+    return script[0].reply[0] == '\0' ? 300 : 5000;
+}
+
 static enum ctl_exit run_script(const struct exchange *script, const char *command,
                                 unsigned watch_s, volatile sig_atomic_t *stop,
                                 struct fake_server *fake) {
-    *fake = (struct fake_server){
-        .script = script, .peer = -1, .watch_s = watch_s, .stop = stop};
+    *fake = (struct fake_server){.script = script, .peer = -1, .watch_s = watch_s, .stop = stop};
     fake->selector = selector_new(8);
     ck_assert_ptr_nonnull(fake->selector);
     fake->baseline = selector_count(fake->selector);
@@ -155,7 +159,7 @@ static enum ctl_exit run_script(const struct exchange *script, const char *comma
     memcpy(args.line, command, args.line_len);
     args.watch_s = fake->watch_s;
     struct ctl_conn_params params = {.args = &args,
-                                     .step_timeout_ms = 300,
+                                     .step_timeout_ms = step_timeout_ms(script),
                                      .sink = {.out = capture_out, .err = capture_err, .ctx = fake},
                                      .stop = fake->stop};
     enum ctl_exit result = ctl_conn_run(fake->selector, &params);

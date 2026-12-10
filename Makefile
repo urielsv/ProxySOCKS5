@@ -1,8 +1,11 @@
 # One non-recursive build (ADR-0023). Only src/ and tests/ are searched,
 # so reference/ is never compiled, linked, linted or formatted (C-007).
 
-PROFILE  ?= release
-PYTHON   ?= python3
+PROFILE      ?= release
+PYTHON       ?= python3
+CLANG_FORMAT ?= clang-format
+CLANG_TIDY   ?= clang-tidy
+CPPCHECK     ?= cppcheck
 PROFILES := release debug asan tsan profile
 
 ifeq ($(filter $(PROFILE),$(PROFILES)),)
@@ -79,7 +82,8 @@ TEST_BINS := $(patsubst tests/%.c,$(B)/tests/%,$(TEST_SRCS))
 
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
-.PHONY: all hooks test conformance clean check-dep release debug asan tsan profile lint FORCE
+.PHONY: all hooks test conformance clean check-dep release debug asan tsan profile lint format \
+        format-check FORCE
 
 all: hooks bin/socks5d bin/socks5ctl
 
@@ -153,8 +157,21 @@ check-dep:
 $(LINK_BIN): $(LINK_OBJS) $(CORE_A)
 	$(CC) $(ALL_LDFLAGS) -o $@ $^
 
+LINT_SRCS   := $(CORE_SRCS) $(SERVER_SRCS) $(CLIENT_SRCS) src/server/main.c src/client/main.c
+FORMAT_SRCS  = $(shell find src tests -name '*.[ch]' | sort)
+
 lint:
 	sh tools/lint/check-attribution.sh $(DERIVED_SRCS)
+	$(CPPCHECK) --std=c11 --enable=warning,performance,portability --error-exitcode=1 \
+		--inline-suppr --suppress=missingIncludeSystem -D_POSIX_C_SOURCE=200809L -Isrc \
+		--quiet $(LINT_SRCS)
+	$(CLANG_TIDY) --quiet $(LINT_SRCS) -- $(ALL_CPPFLAGS) -std=c11
+
+format:
+	$(CLANG_FORMAT) -i $(FORMAT_SRCS)
+
+format-check:
+	$(CLANG_FORMAT) --dry-run --Werror $(FORMAT_SRCS)
 
 test: $(TEST_BINS) $(LINK_BIN)
 	sh tools/test/run-unit.sh $(TEST_BINS) $(LINK_BIN)

@@ -156,11 +156,8 @@ START_TEST(every_login_failure_has_the_same_auth_reply) {
     struct env env;
     env_init(&env);
     const char *lines[] = {
-        "LOGIN a:b s3cret",
-        "LOGIN root ",
-        "LOGIN root s3cret-nope",
-        "LOGIN ghost s3cret",
-        "LOGIN bob bob-pass",
+        "LOGIN a:b s3cret",   "LOGIN root ",        "LOGIN root s3cret-nope",
+        "LOGIN ghost s3cret", "LOGIN bob bob-pass",
     };
     for (size_t i = 0; i < sizeof lines / sizeof lines[0]; i++) {
         struct mgmt_reply reply = run(&env, lines[i]);
@@ -210,8 +207,8 @@ END_TEST
 START_TEST(an_admin_is_welcomed_and_the_password_stays_out_of_the_reply) {
     struct env env;
     env_init(&env);
-    ck_assert_int_eq(users_add(env.users, (const uint8_t *)"ada", 3,
-                               (const uint8_t *)"hello world", 11, USER_ROLE_ADMIN),
+    ck_assert_int_eq(users_add(env.users, (const uint8_t *)"ada", 3, (const uint8_t *)"hello world",
+                               11, USER_ROLE_ADMIN),
                      USERS_OK);
     struct mgmt_reply reply = run(&env, "LOGIN ada hello world");
     ck_assert_int_eq(reply.code, MGMT_OK);
@@ -391,9 +388,9 @@ START_TEST(user_commands_add_change_and_protect_the_last_admin) {
     struct secret secret = {0};
     struct users *full = users_new(1, &secret);
     ck_assert_ptr_nonnull(full);
-    ck_assert_int_eq(users_add(full, (const uint8_t *)"only", 4, (const uint8_t *)"pass", 4,
-                               USER_ROLE_USER),
-                     USERS_OK);
+    ck_assert_int_eq(
+        users_add(full, (const uint8_t *)"only", 4, (const uint8_t *)"pass", 4, USER_ROLE_USER),
+        USERS_OK);
     env.ctx.users = full;
     reply = run(&env, "USER ADD extra user pass");
     ck_assert_int_eq(reply.code, MGMT_E_LIMIT);

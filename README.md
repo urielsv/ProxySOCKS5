@@ -39,7 +39,9 @@ brew install pkg-config check
 
 `make` at the repository root builds both programs with `PROFILE=release` (C-002). Other profiles: `make debug`, `make asan`, `make tsan`, `make profile` ([ADR-0016](docs/adr/0016-docker-compose-lab.md)). `make asan` and `make tsan` also run the unit tests.
 
-`make test` builds and runs the unit tests for the current profile. `make clean` removes `build/` and `bin/`.
+`make test` builds and runs the unit tests for the current profile; `make test PROFILE=debug WRAPPER="valgrind --error-exitcode=99 --leak-check=full"` runs each test binary under valgrind (Linux). `make clean` removes `build/` and `bin/`.
+
+`make format` rewrites `src/` and `tests/` with `.clang-format`; `make format-check` lists the files that differ and fails. `make lint` runs the attribution check, `cppcheck` and `clang-tidy` (checks in `.clang-tidy`). CI pins LLVM 18, so pass `CLANG_FORMAT=clang-format-18` and `CLANG_TIDY=clang-tidy-18` when your default version differs.
 
 Objects and the per-profile binaries go to `build/<profile>/`. `bin/socks5d` and `bin/socks5ctl` are copies of whichever profile was built last.
 

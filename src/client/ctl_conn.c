@@ -299,7 +299,7 @@ enum ctl_exit ctl_conn_run(fd_selector s, const struct ctl_conn_params *p) {
                              .params = p,
                              .result = CTL_EXIT_CONN,
                              .multiline = p->args->watch_s != 0 ||
-                                         ctl_command_multiline(p->args->line, p->args->line_len),
+                                          ctl_command_multiline(p->args->line, p->args->line_len),
                              .command_quit = is_quit(p->args->line, p->args->line_len)};
     bool registered = false;
     if (!buffer_init(&c.in, sizeof(c.in_raw), c.in_raw)) {

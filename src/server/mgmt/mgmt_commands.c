@@ -59,14 +59,14 @@ const char *mgmt_code_name(enum mgmt_code code) {
 void mgmt_reply_error(struct mgmt_reply *out, enum mgmt_code code, const char *text) {
     *out = (struct mgmt_reply){.code = code};
     if (text != NULL) {
-        snprintf(out->text, sizeof out->text, "%s", text);
+        (void)snprintf(out->text, sizeof out->text, "%s", text);
     }
 }
 
 static void reply_ok(struct mgmt_reply *out, const char *text) {
     *out = (struct mgmt_reply){.code = MGMT_OK};
     if (text != NULL) {
-        snprintf(out->text, sizeof out->text, "%s", text);
+        (void)snprintf(out->text, sizeof out->text, "%s", text);
     }
 }
 
@@ -132,7 +132,7 @@ static void login_ok(struct mgmt_peer *peer, struct mgmt_ctx *ctx, struct mgmt_s
     peer->access.kind = ACCESS_SESSION_MGMT;
     users_attach(ctx->users, entry, &peer->access);
     char text[sizeof out->text];
-    snprintf(text, sizeof text, "welcome %.*s", (int)name.len, name.ptr);
+    (void)snprintf(text, sizeof text, "welcome %.*s", (int)name.len, name.ptr);
     reply_ok(out, text);
     out->event = MGMT_EVENT_LOGIN_OK;
 }
@@ -211,7 +211,7 @@ static void command_set(const struct mgmt_command *cmd, struct mgmt_ctx *ctx,
     char rendered[SETTINGS_VALUE_MAX];
     settings_render(ctx->settings, id, rendered);
     char text[64];
-    snprintf(text, sizeof text, "%s %s", settings_name(id), rendered);
+    (void)snprintf(text, sizeof text, "%s %s", settings_name(id), rendered);
     reply_ok(out, text);
 }
 
@@ -257,7 +257,7 @@ static void command_user_del(const struct mgmt_command *cmd, struct mgmt_peer *p
         return;
     }
     char text[64];
-    snprintf(text, sizeof text, "closed %zu sessions", revoked);
+    (void)snprintf(text, sizeof text, "closed %zu sessions", revoked);
     reply_ok(out, text);
 }
 
@@ -345,8 +345,8 @@ static void log_reply(const struct mgmt_command *cmd, const struct mgmt_ctx *ctx
     out->body = MGMT_BODY_LOG;
     out->cursor.log.end = accesslog_end(ctx->accesslog);
     out->cursor.log.next = accesslog_first(ctx->accesslog, (size_t)count);
-    snprintf(out->text, sizeof(out->text), "%" PRIu64 " records",
-             out->cursor.log.end - out->cursor.log.next);
+    (void)snprintf(out->text, sizeof(out->text), "%" PRIu64 " records",
+                   out->cursor.log.end - out->cursor.log.next);
 }
 
 void mgmt_execute(const struct mgmt_command *cmd, struct mgmt_peer *peer, struct mgmt_ctx *ctx,

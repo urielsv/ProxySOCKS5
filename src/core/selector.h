@@ -64,7 +64,7 @@ void selector_wake(fd_selector s);
 selector_status selector_set_wake_handler(fd_selector s, void (*fn)(void *ctx), void *ctx);
 /* SELECTOR_STALE for an old generation, SELECTOR_IARGS when handle_block is NULL. */
 selector_status selector_notify_block(fd_selector s, selector_id id);
-size_t selector_count(const fd_selector s);
+size_t selector_count(fd_selector s);
 int selector_fd_set_nio(int fd);
 
 #endif

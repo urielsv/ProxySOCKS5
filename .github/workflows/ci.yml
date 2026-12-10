@@ -72,6 +72,64 @@ jobs:
             exit 1
           fi
 
+  static:
+    # Pinned: ubuntu-24.04 ships cppcheck 2.13; clang-format and clang-tidy are LLVM 18.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install analyzers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format-18 clang-tidy-18 cppcheck
+          clang-format-18 --version
+          clang-tidy-18 --version
+          cppcheck --version
+
+      - name: Format check
+        run: make format-check CLANG_FORMAT=clang-format-18
+
+      - name: Lint
+        run: make lint CLANG_TIDY=clang-tidy-18
+
+  valgrind:
+    runs-on: ubuntu-latest
+    env:
+      VALGRIND: valgrind --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=definite,indirect
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install check, valgrind and conformance dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config check libsubunit-dev valgrind curl
+          python -m pip install -r tools/conformance/requirements.txt
+
+      - name: Unit tests under valgrind
+        run: make test PROFILE=debug WRAPPER="$VALGRIND" -j"$(getconf _NPROCESSORS_ONLN)"
+
+      - name: Conformance under valgrind
+        run: make conformance PROFILE=debug WRAPPER="$VALGRIND" PYTHON=python
+
+  tsan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install check
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config check libsubunit-dev
+
+      - name: Build and unit tests under TSan
+        run: |
+          sudo sysctl vm.mmap_rnd_bits=28
+          make tsan -j"$(getconf _NPROCESSORS_ONLN)"
+
   conformance:
     runs-on: ubuntu-latest
     steps:
