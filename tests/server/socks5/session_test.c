@@ -237,6 +237,10 @@ static int accept_ready(struct fixture *f, int listener) {
         }
         ck_assert(errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
         tick(f);
+        /* A forced selector wake does not give the TCP handshake time to finish. */
+        struct pollfd ready = {.fd = listener, .events = POLLIN};
+        const int status = poll(&ready, 1, 20);
+        ck_assert(status >= 0 || errno == EINTR);
     }
     return -1;
 }
@@ -266,8 +270,7 @@ END_TEST
 static int target_listener(struct sockaddr_in *address) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     ck_assert_int_ge(fd, 0);
-    *address =
-        (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(0x7f000001)};
+    *address = (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(0x7f000001)};
     ck_assert_int_eq(bind(fd, (const struct sockaddr *)address, sizeof(*address)), 0);
     ck_assert_int_eq(listen(fd, 1), 0);
     ck_assert_int_eq(selector_fd_set_nio(fd), 0);
@@ -293,11 +296,11 @@ static void drive(struct fixture *f, unsigned ticks) {
 /* FR-003, FR-014, NFR-007, NFR-008 */
 START_TEST(early_data_and_idle_timeout) {
     struct fixture f;
-    setup(&f, true);
+    setup(&f, false);
+    ck_assert_int_eq(settings_set(f.access.settings, SETTING_IDLE_TIMEOUT, "1", 1), SETTINGS_OK);
     struct sockaddr_in address;
     int listener = target_listener(&address);
     send_connect(f.peer, &address);
-    drive(&f, 8);
     int dest = accept_ready(&f, listener);
     ck_assert_int_ge(dest, 0);
     ck_assert_int_eq(selector_fd_set_nio(dest), 0);
