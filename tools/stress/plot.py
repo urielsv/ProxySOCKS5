@@ -217,7 +217,7 @@ def _caption(envs, rows):
     text = "\n".join(sorted(captions))
     invalid = sum(1 for row in rows if row.get("_valid") == "false")
     if invalid:
-        text += f"\nCorrida de desarrollo: incluye {invalid} puntos marcados inválidos (la máquina fue el cuello de botella)"
+        text += f"\nCorrida de desarrollo: incluye {invalid} {'punto marcado inválido' if invalid == 1 else 'puntos marcados inválidos'} (la máquina fue el cuello de botella)"
     return text
 
 
@@ -335,6 +335,7 @@ def chart_throughput(down, up, ref_down, ref_up, fairness, env, out: Path) -> No
                        for point in points)
         if has_zero:
             lower.set_yscale("symlog", linthresh=1 / MIB)
+            lower.set_ylim(bottom=0)
         else:
             lower.set_yscale("log")
         lower.set(xscale="log", xlabel="Sesiones simultáneas N",
