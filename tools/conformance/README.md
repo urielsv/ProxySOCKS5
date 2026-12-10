@@ -18,6 +18,8 @@ The target builds both C programs for the selected profile and passes their path
 
 `proxy` is a session fixture: a `socks5d` with `allow-loopback on`. `proxy_with(settings)` is the same proxy cached per settings dict; tests must not change it. `fresh_proxy` is a new process for a test that changes settings or users, or kills sessions. Teardown sends `SIGTERM` and fails the test unless the process exits 0 within 10 seconds and stderr has no sanitizer or valgrind report.
 
+`test_mgmt_rfc_examples.py` reads the `text` blocks of S5MP/1 §3.1 and §7 from `docs/rfc/s5mp-v1.md` and replays them against a proxy seeded as the example says: `C:` lines are sent, `S:` lines compared byte for byte, except the version token and access records, which must match the ADR-0010 fields with the same username and outcome (FR-051). Editing an example in the RFC changes this test.
+
 `test_ctl.py` checks one-shot `socks5ctl` commands over IPv4 and IPv6, credential precedence, password operands, output and exit codes (FR-053, FR-055, NFR-011, NFR-013, NFR-019, NFR-020).
 
 The pytest report header prints `CONFORMANCE_SEED`. Set it to replay a run with the same random input and chunk boundaries.
@@ -74,3 +76,4 @@ The cases below are assigned to their owning specs. This task adds the harness a
 | 1 MiB file via `curl --socks5-hostname` and `--socks5`, SHA-256, `socks5ctl` commands | FR-005, FR-006, FR-042, FR-053 | `e2e/test_clients.py` | 0001 |
 | S5MP greeting, `LOGIN`, 3 failures, long line, `-ERR STATE` | FR-052, NFR-014 | `test_mgmt.py` | 0005 |
 | `USER DEL` closes the user's sessions | FR-032 | `test_mgmt.py` | 0004 |
+| S5MP/1 examples replayed (§3.1, §7) | FR-051 | `test_mgmt_rfc_examples.py` | 0005 |
