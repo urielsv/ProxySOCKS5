@@ -1,26 +1,22 @@
 #!/bin/sh
-# Tiled view of a running lab (0006 criterion 48).
-
+# ADR-0016, 0006 criterion 48.
 set -eu
-
-ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
-cd "$ROOT"
-
+cd "$(dirname "$0")/../.."
 if ! command -v tmux >/dev/null 2>&1; then
-    echo "tmux is required for make lab-tmux. Install it with apt install tmux, or brew install tmux." >&2
+    echo "Install tmux to use make lab-tmux." >&2
     exit 1
 fi
-
-if tmux has-session -t socks5-lab 2>/dev/null; then
-    exec tmux attach-session -t socks5-lab
+session=socks5-lab
+if ! tmux has-session -t "$session" 2>/dev/null; then
+    tmux new-session -d -s "$session" -n lab "docker compose logs -f proxy"
+    for service in mocks mockdns loadgen monitor accesslog; do
+        tmux split-window -d -t "$session:lab" "docker compose logs -f $service"
+        tmux select-layout -t "$session:lab" tiled >/dev/null
+    done
+    tmux split-window -d -t "$session:lab" "docker compose exec proxy sh"
+    tmux select-layout -t "$session:lab" tiled >/dev/null
 fi
-
-tmux new-session -d -s socks5-lab -n lab "docker compose logs -f proxy"
-tmux split-window -t socks5-lab "docker compose logs -f mocks"
-tmux split-window -t socks5-lab "docker compose logs -f mockdns"
-tmux split-window -t socks5-lab "docker compose logs -f loadgen"
-tmux split-window -t socks5-lab "docker compose attach monitor"
-tmux split-window -t socks5-lab "docker compose logs -f accesslog"
-tmux split-window -t socks5-lab "docker compose exec proxy sh"
-tmux select-layout -t socks5-lab tiled
-exec tmux attach-session -t socks5-lab
+if [ -n "${TMUX:-}" ]; then
+    exec tmux switch-client -t "$session"
+fi
+exec tmux attach-session -t "$session"

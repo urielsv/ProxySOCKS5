@@ -2,6 +2,7 @@
 # so reference/ is never compiled, linked, linted or formatted (C-007).
 
 PROFILE      ?= release
+LAB_WRAP     ?= none
 PYTHON       ?= python3
 CLANG_FORMAT ?= clang-format
 CLANG_TIDY   ?= clang-tidy
@@ -194,15 +195,23 @@ stress-smoke: all
 		PROFILE="$(PROFILE)" PYTHON="$(PYTHON)" sh tools/stress/smoke.sh
 
 lab:
-	@$(if $(filter $(LAB_WRAP),$(LAB_WRAPS)),,$(error LAB_WRAP must be one of: $(LAB_WRAPS)))
-	@docker compose version >/dev/null 2>&1 || { echo "docker compose v2 not found" >&2; exit 1; }
-	PROFILE=$(PROFILE) LAB_WRAP=$(LAB_WRAP) GIT_COMMIT=$$(git rev-parse --short HEAD 2>/dev/null || echo unknown) \
-	  docker compose up --build --detach --wait
+	@case "$(LAB_WRAP)" in none|gdbserver|valgrind) ;; \
+		*) echo "LAB_WRAP must be none, gdbserver or valgrind" >&2; exit 2 ;; esac
+	@docker compose version >/dev/null 2>&1 || { echo "Docker Compose v2 is required" >&2; exit 1; }
+	@if [ "$(LAB_WRAP)" = gdbserver ]; then \
+		echo "Connect a debugger to 127.0.0.1:2345 and continue the proxy to finish startup."; fi
+	PROFILE="$(PROFILE)" LAB_WRAP="$(LAB_WRAP)" GIT_COMMIT="$$(git rev-parse --short HEAD)" \
+		docker compose build proxy
+	PROFILE="$(PROFILE)" LAB_WRAP="$(LAB_WRAP)" \
+		docker compose up --no-build --pull never --detach
 
 lab-down:
-	docker compose down --volumes --remove-orphans
+	docker compose --profile profile down --volumes --remove-orphans
 
-lab-tmux: lab
+lab-tmux:
+	@command -v tmux >/dev/null 2>&1 || { echo "Install tmux to use make lab-tmux." >&2; exit 1; }
+	@if ! docker compose ps --status running --services proxy | grep -qx proxy; then \
+		$(MAKE) lab; fi
 	sh tools/lab/tmux.sh
 
 clean:

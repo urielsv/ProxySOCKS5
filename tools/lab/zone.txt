@@ -1,10 +1,11 @@
-# Lab zone for mockdns. Network 10.56.0.0/24 and fd56::/64 (0006 design).
+# FR-005, FR-006, FR-007, FR-013, NFR-008.
 echo.lab.test A 10.56.0.10
 echo.lab.test AAAA fd56::10
-multi.lab.test A 10.56.0.250
-multi.lab.test A 10.56.0.20
+# .3 is unassigned, the proxy at .2 has no listener on 9000, and .10 serves echo.
+multi.lab.test A 10.56.0.3
+multi.lab.test A 10.56.0.2
 multi.lab.test A 10.56.0.10
 loopback.lab.test A 127.0.0.1
-fail.lab.test servfail
-slow.lab.test delay 6s
-slow.lab.test A 10.56.0.10
+servfail.lab.test SERVFAIL
+delayed.lab.test A 10.56.0.10
+delayed.lab.test DELAY 8s

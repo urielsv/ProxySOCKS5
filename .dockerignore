@@ -1,4 +1,6 @@
-build/
-bin/
-.git/
-docs/report/stress/
+.git
+build
+bin
+docs/report/stress
+**/__pycache__
+.pytest_cache
