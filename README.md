@@ -65,6 +65,12 @@ The client connects to `127.0.0.1:8080` by default. `-L` accepts a numeric IPv4 
 
 Option letters follow the course staff's arguments document (BR-010).
 
+## Delivery
+
+Run `make dist` from a clean, full-history checkout to build and verify the
+source and binary archives. See the [release checklist](tools/dist/README.md)
+for prerequisites, checksums and publication steps.
+
 ## Contributing
 
 1. Git hooks in `.githooks/` enable themselves: Kiro and Claude Code run `tools/agents/ensure-git-hooks.sh` at session start, and `make` runs it too. Without either, run `sh tools/agents/ensure-git-hooks.sh` once.

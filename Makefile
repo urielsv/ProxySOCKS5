@@ -87,7 +87,7 @@ LAB_WRAP  ?= none
 LAB_WRAPS := none gdbserver valgrind
 
 .PHONY: all hooks test conformance stress-smoke clean check-dep release debug asan tsan profile lint format \
-        format-check lab lab-down lab-tmux report FORCE
+        format-check lab lab-down lab-tmux report dist FORCE
 
 all: hooks bin/socks5d bin/socks5ctl
 
@@ -196,6 +196,9 @@ stress-smoke: all
 
 report:
 	sh tools/report/build.sh
+
+dist:
+	sh tools/dist/dist.sh
 
 lab:
 	@case "$(LAB_WRAP)" in none|gdbserver|valgrind) ;; \

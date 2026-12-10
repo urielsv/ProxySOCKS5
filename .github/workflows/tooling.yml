@@ -47,9 +47,11 @@ jobs:
           python -m pytest -q tools/stress/plot_test.py
       - name: Stamp tests
         run: sh tools/lib/stamp_test.sh
+      - name: Delivery archive tests
+        run: sh tools/dist/dist_test.sh
       - name: Shell syntax of tool scripts
         run: |
-          for d in tools/stress tools/lab tools/profile; do
+          for d in tools/stress tools/lab tools/profile tools/dist; do
             if [ -d "$d" ]; then
               find "$d" -name '*.sh' -exec sh -c 'for f; do sh -n "$f" || exit 1; done' sh {} +
             fi
