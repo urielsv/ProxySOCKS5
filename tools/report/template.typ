@@ -14,7 +14,7 @@ $highlighting-definitions$
 $endif$
 
 #set page(paper: "a4", numbering: "1", margin: (x: 2cm, y: 2.2cm))
-#set text(font: ("Libertinus Serif",), size: 11pt, lang: "en")
+#set text(font: ("Libertinus Serif",), size: 11pt, lang: "es")
 #show raw: set text(font: ("DejaVu Sans Mono",), size: 0.9em)
 #set par(justify: true, leading: 0.65em)
 #set heading(numbering: none)
@@ -33,7 +33,7 @@ $endif$
   $term$ \
   $endif$
   $if(group)$
-  Group $group$ \
+  Grupo $group$ \
   $endif$
   $if(delivery)$
   $delivery$
@@ -42,7 +42,7 @@ $endif$
   #table(
     columns: (1fr, auto),
     align: (left, left),
-    table.header([*Name*], [*Student ID*]),
+    table.header([*Nombre*], [*Legajo*]),
     $for(members)$
     [$members.name$], [$members.id$],
     $endfor$
