@@ -179,7 +179,7 @@ const char     *cli_strerror(enum cli_status st);
 
 ### `common/log`
 
-Leveled operational log on stderr (NFR-021), with two modes. **Direct mode** (before the loop and after it) writes each line with one `write`. **Ring mode** (while the loop runs) appends lines to a fixed ring that `core/logsink` drains when stderr is writable, so the loop never waits on a full pipe (C-005, the audit's in-loop `fprintf` finding). This is the ADR-0010 pattern applied to stderr; the same limit applies when stderr is a regular file.
+Leveled operational log on stderr (NFR-021), with two modes. **Direct mode** (before the loop and after it) writes each line with one `write`. **Ring mode** (while the loop runs) appends lines to a fixed ring that `core/logsink` drains when stderr is writable, so the loop never waits on a full pipe (C-005, the audit's in-loop `fprintf` finding). ADR-0010 supplies the bounded buffer and selector drain. The stderr queue preserves pending bytes by dropping an incoming line when it cannot fit, as required by criterion 26. A regular file still ignores `O_NONBLOCK`.
 
 ```c
 #include <stdbool.h>
@@ -513,7 +513,7 @@ No function in these layers calls `abort` or `exit`. `assert` is used only for p
 - ADR-0017: per-registration deadlines in the selector, no timer module; `common/` and `core/` only.
 - ADR-0020: one archive for both programs; the client never starts the resolver.
 - ADR-0021: `handle_timeout` and `on_timeout` give each state its deadline.
-- ADR-0010 pattern reused for the operational log ring. This spec makes the choice without a new ADR because it applies an existing decision to a second sink; if review disagrees, the alternative (direct `write` to stderr from the loop) needs an ADR accepting the blocking risk.
+- ADR-0010 covers the selector drain and records the overflow policies for the access and operational logs.
 - Invalid state-machine transitions log and move to `error_state` in every profile, instead of the audit's "debug assertion": the same behaviour under `debug`, `asan` and `release` lets one test cover all profiles.
 
 ## Test plan

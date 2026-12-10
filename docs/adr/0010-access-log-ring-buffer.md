@@ -18,6 +18,23 @@ The outcome is the reply code (`0x00`–`0x08`), `-` when the session ended with
 
 Bytes outside `0x21`–`0x7E` in the username or requested domain are escaped as `\xHH` with uppercase hex digits (NFR-013). If the escaped username or domain exceeds 255 bytes, it is cut at an escape boundary to at most 253 bytes and ends in `..`. The domain port is appended after the escaped name. Each record ends in LF and is bounded by 1024 bytes.
 
+## Overflow policy
+
+Both logs use bounded memory and a selector-driven drain. Their retention
+rules follow what each buffer stores.
+
+- The **access log** retains the newest records for the management `LOG`
+  command (FR-043). When a new record displaces the oldest undrained ring
+  record, the access log advances its drain cursor and increments
+  `log_dropped`. The drain copies complete records into a separate bounded
+  chunk. A partial write resumes from that copy even if an append reuses a
+  ring slot.
+- The **operational log** on stderr is a byte queue with no history query
+  (NFR-021). It drops an incoming line when it cannot enqueue the whole line.
+  Preserving the queued bytes lets the drain finish a partially written line
+  in order. The next accepted line is preceded by a drop-count notice, and
+  both must fit before either is enqueued (0002 criterion 26).
+
 ## Considered options
 
 - **`fprintf` to a file from session code.** Simplest, but blocking.
@@ -26,5 +43,4 @@ Bytes outside `0x21`–`0x7E` in the username or requested domain are escaped as
 
 ## Consequences
 
-- When the ring is full the oldest undrained records are dropped and a `log_dropped` metric counts them; the proxy never blocks to log.
 - Because stdout is the default sink, `./socks5d > access.log` works, and the lab tails it live (ADR-0016).
