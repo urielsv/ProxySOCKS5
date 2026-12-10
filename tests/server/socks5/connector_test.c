@@ -423,9 +423,76 @@ START_TEST(socket_creation_failure_does_not_count_as_an_attempt) {
 }
 END_TEST
 
+static unsigned transient_connect_calls;
+
+static int retry_connect(int fd, const struct sockaddr *addr, socklen_t len) {
+    if (++transient_connect_calls <= 2) {
+        errno = transient_connect_calls == 1 ? EAGAIN : EWOULDBLOCK;
+        return -1;
+    }
+    return connect(fd, addr, len);
+}
+
+/* NFR-007, C-005, spec 0003 criterion 46. */
+START_TEST(transient_connect_retries_the_same_candidate) {
+    struct fixture f;
+    init(&f, true);
+    f.env.connect_socket = retry_connect;
+    transient_connect_calls = 0;
+    struct sockaddr_in addr;
+    const int listener = local_socket(&addr, true);
+    connector_init_address(&f.connector, &f.env, (const struct sockaddr *)&addr, sizeof(addr));
+    f.status = connector_start(&f.connector);
+    ck_assert_int_eq(f.status, CONNECTOR_PENDING);
+    ck_assert_uint_eq(transient_connect_calls, 1);
+    ck_assert_int_eq(connector_on_writable(&f.connector), CONNECTOR_PENDING);
+    ck_assert_uint_eq(transient_connect_calls, 1);
+    drive(&f);
+    ck_assert_int_eq(f.status, CONNECTOR_CONNECTED);
+    ck_assert_uint_eq(transient_connect_calls, 3);
+    ck_assert_uint_eq(metric(&f, "connect_attempts"), 1);
+    ck_assert_int_eq(close(listener), 0);
+    finish(&f);
+}
+END_TEST
+
+static int unavailable_connect(int fd, const struct sockaddr *addr, socklen_t len) {
+    (void)fd;
+    (void)addr;
+    (void)len;
+    ++transient_connect_calls;
+    errno = EAGAIN;
+    return -1;
+}
+
+/* NFR-008, spec 0003 criterion 46: retries share one deadline. */
+START_TEST(transient_connect_stops_at_the_original_deadline) {
+    struct fixture f;
+    init(&f, true);
+    f.env.connect_socket = unavailable_connect;
+    transient_connect_calls = 0;
+    struct sockaddr_in addr;
+    const int listener = local_socket(&addr, true);
+    connector_init_address(&f.connector, &f.env, (const struct sockaddr *)&addr, sizeof(addr));
+    f.status = connector_start(&f.connector);
+    ck_assert_int_eq(f.status, CONNECTOR_PENDING);
+    for (unsigned i = 0; f.status == CONNECTOR_PENDING && i < 150; ++i) {
+        ck_assert_int_eq(selector_select(f.env.selector), SELECTOR_SUCCESS);
+    }
+    ck_assert_int_eq(f.status, CONNECTOR_FAILED);
+    ck_assert_uint_gt(transient_connect_calls, 1);
+    ck_assert_int_eq(connector_attempt_reply(&f.connector), SOCKS5_REPLY_TTL_EXPIRED);
+    ck_assert_uint_eq(metric(&f, "connect_attempts"), 1);
+    ck_assert_int_eq(close(listener), 0);
+    finish(&f);
+}
+END_TEST
+
 Suite *test_suite(void) {
     Suite *suite = suite_create("connector");
     TCase *cases = tcase_create("network");
+    tcase_add_test(cases, transient_connect_retries_the_same_candidate);
+    tcase_add_test(cases, transient_connect_stops_at_the_original_deadline);
     tcase_add_test(cases, reply_codes_and_final_failure_priority);
     tcase_add_test(cases, filtered_timeout_refused_and_open_candidates_are_sequential);
     tcase_add_test(cases, denial_and_refusal_release_without_leaking);

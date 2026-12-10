@@ -306,9 +306,56 @@ START_TEST(an_invalid_descriptor_discards_the_ring_and_leaves_ring_mode) {
 }
 END_TEST
 
+/* FR-012, NFR-021. The server's detach keeps the write nonblocking. */
+START_TEST(shutdown_detach_restores_flags_after_selector_drain) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    int fds[2];
+    ck_assert_int_eq(pipe(fds), 0);
+    ck_assert_int_eq(selector_fd_set_nio(fds[0]), 0);
+    log_init("audit", fds[1]);
+    ck_assert_int_eq(logsink_attach(s, fds[1]), SELECTOR_SUCCESS);
+    log_emit(LOG_LEVEL_INFO, "queued before shutdown");
+    ck_assert_int_eq(selector_select(s), SELECTOR_SUCCESS);
+    logsink_detach_nowait(s);
+    ck_assert(!log_pending());
+    ck_assert_int_eq(fcntl(fds[1], F_GETFL) & O_NONBLOCK, 0);
+    char observed[LOG_LINE_MAX + 1] = {0};
+    ck_assert_int_gt(read(fds[0], observed, sizeof(observed) - 1), 0);
+    ck_assert_ptr_nonnull(strstr(observed, "queued before shutdown"));
+    ck_assert_int_eq(close(fds[0]), 0);
+    ck_assert_int_eq(close(fds[1]), 0);
+    selector_destroy(s);
+    log_init("socks5", STDERR_FILENO);
+}
+END_TEST
+
+/* FR-012, NFR-021. A sink without available capacity must detach promptly. */
+START_TEST(shutdown_detach_with_no_sink_capacity_restores_flags) {
+    fd_selector s = selector_new(0);
+    ck_assert_ptr_nonnull(s);
+    int fds[2];
+    ck_assert_int_eq(pipe(fds), 0);
+    log_init("audit", fds[1]);
+    ck_assert_int_eq(logsink_attach(s, fds[1]), SELECTOR_SUCCESS);
+    (void)fill_pipe(fds[1]);
+    log_emit(LOG_LEVEL_INFO, "queued before shutdown");
+    ck_assert(log_pending());
+    logsink_detach_nowait(s);
+    ck_assert(!log_pending());
+    ck_assert_int_eq(fcntl(fds[1], F_GETFL) & O_NONBLOCK, 0);
+    ck_assert_int_eq(close(fds[0]), 0);
+    ck_assert_int_eq(close(fds[1]), 0);
+    selector_destroy(s);
+    log_init("socks5", STDERR_FILENO);
+}
+END_TEST
+
 Suite *test_suite(void) {
     Suite *suite = suite_create("logsink");
     TCase *tc = tcase_create("selector");
+    tcase_add_test(tc, shutdown_detach_with_no_sink_capacity_restores_flags);
+    tcase_add_test(tc, shutdown_detach_restores_flags_after_selector_drain);
     tcase_add_test(tc, handler_output_waits_for_the_next_poll_and_the_sink_detaches_on_error);
     tcase_add_test(tc, full_pipe_and_full_ring_keep_whole_lines_and_report_drops);
     tcase_add_test(tc, normal_detach_restores_blocking_and_flushes_the_whole_ring_through_a_signal);

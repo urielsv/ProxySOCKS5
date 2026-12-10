@@ -453,13 +453,14 @@ One allocation per session (the course pattern), sized `sizeof(struct socks5_ses
 
 Loop: `while (signals == 0) selector_select(...)`. `SELECTOR_IO` logs an error and runs the shutdown with exit status 1.
 
-Shutdown (criterion 59): `socks5_server_close`, `mgmt_server_free`; then, while `accesslog_pending` and `signals < 2`, keep calling `selector_select`. A pipe registered with `OP_NOOP` and a 2000 ms deadline bounds that drain, because the selector only times out on a registration. Then `accesslog_detach`, `logsink_detach`, `socks5_server_free`, `resolver_destroy`, `selector_destroy`, `access_destroy`, exit 0.
+Shutdown (criterion 59): `socks5_server_close`, `mgmt_server_free`; then call `selector_select` while the access or operational log has pending data and `signals < 2`. A silent pipe registered with `OP_NOOP` supplies one shared 2000 ms deadline. Detach stdout, destroy the sessions and resolver, and discard any remaining operational output with `logsink_detach_nowait` before destroying the selector and access aggregate.
 
 ## Failure handling
 
 | Path | Result | Cleanup |
 |---|---|---|
 | `recv`/`send` → `EAGAIN`, `EWOULDBLOCK`, `EINTR`, or a spurious readiness | Stay in the state | None (criterion 46) |
+| `connect` → `EAGAIN` or `EWOULDBLOCK` | Retry the same candidate after a short selector deadline within the original connect timeout | Keep the attempt socket (criterion 46) |
 | Client EOF in `HELLO_READ` before any byte | `DONE`, no record | Client fd |
 | Client EOF mid-hello / mid-request | `05 FF` / `0x01`, `FAIL_WRITE` with `client_eof` | Reply flushed, `SHUT_WR`, close |
 | Client EOF or `AUTH_ERROR` in `AUTH_READ` | `DONE`, no answer | Client fd; password wiped |

@@ -80,16 +80,27 @@ selector_status logsink_attach(fd_selector s, int fd) {
     return SELECTOR_SUCCESS;
 }
 
-void logsink_detach(fd_selector s) {
+static void detach(fd_selector s, bool wait) {
     struct sink *sink = log_attachment(notify_writable);
     if (sink == NULL || s != sink->key.s) {
         return;
     }
-    /* O_NONBLOCK lives on the open file description shared with the shell, so restore it first;
-     * the flush then blocks instead of losing the tail on EAGAIN. */
+    if (!wait) {
+        log_detach(LOG_DETACH_DISCARD);
+    }
     if (!(sink->original_flags & O_NONBLOCK)) {
         (void)fcntl(sink->key.fd, F_SETFL, sink->original_flags);
     }
-    log_detach(LOG_DETACH_FLUSH);
+    if (wait) {
+        log_detach(LOG_DETACH_FLUSH);
+    }
     drop_registration(sink, SINK_DETACHED);
+}
+
+void logsink_detach(fd_selector s) {
+    detach(s, true);
+}
+
+void logsink_detach_nowait(fd_selector s) {
+    detach(s, false);
 }

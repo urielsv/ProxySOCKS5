@@ -45,13 +45,13 @@ static void drain_expired(struct selector_key *key) {
 static const fd_handler drain_handler = {.handle_timeout = drain_expired};
 
 /* The selector only times out a registration, so a silent pipe carries the 2 s cap. */
-static void drain_access_log(fd_selector selector, struct accesslog *log) {
-    if (selector == NULL || !accesslog_pending(log) || signals >= 2) {
+static void drain_logs(fd_selector selector, struct accesslog *log) {
+    if (selector == NULL || (!accesslog_pending(log) && !log_pending()) || signals >= 2) {
         return;
     }
     int ends[2] = {-1, -1};
     if (pipe(ends) < 0) {
-        log_emit(LOG_LEVEL_WARN, "could not bound access-log drain: %s", strerror(errno));
+        log_emit(LOG_LEVEL_WARN, "could not bound shutdown log drain: %s", strerror(errno));
         return;
     }
     bool expired = false;
@@ -60,17 +60,17 @@ static void drain_access_log(fd_selector selector, struct accesslog *log) {
         fcntl(ends[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(ends[1], F_SETFD, FD_CLOEXEC) < 0 ||
         selector_register(selector, ends[0], &drain_handler, OP_NOOP, &expired, NULL) !=
             SELECTOR_SUCCESS) {
-        log_emit(LOG_LEVEL_WARN, "could not arm access-log drain");
+        log_emit(LOG_LEVEL_WARN, "could not arm shutdown log drain");
     } else {
         registered = true;
         if (selector_set_timeout(selector, ends[0], SHUTDOWN_DRAIN_MS) == SELECTOR_SUCCESS) {
-            while (accesslog_pending(log) && signals < 2 && !expired) {
+            while ((accesslog_pending(log) || log_pending()) && signals < 2 && !expired) {
                 if (selector_select(selector) != SELECTOR_SUCCESS) {
                     break;
                 }
             }
         } else {
-            log_emit(LOG_LEVEL_WARN, "could not arm access-log drain");
+            log_emit(LOG_LEVEL_WARN, "could not arm shutdown log drain");
         }
     }
     if (registered) {
@@ -245,8 +245,8 @@ static int run(const struct server_options *options, struct access *access) {
         goto restore_signals;
     }
     if (accesslog_attach(access->log, selector, STDOUT_FILENO) < 0) {
+        /* Spec 0004 keeps the in-memory access log queryable if stdout is unavailable. */
         log_emit(LOG_LEVEL_ERROR, "could not attach access log to stdout");
-        goto restore_signals;
     }
 
     signal_selector = selector;
@@ -270,16 +270,12 @@ restore_signals:
     socks5_server_close(server);
     mgmt_server_free(management);
     management = NULL;
-    drain_access_log(selector, access->log);
+    drain_logs(selector, access->log);
     if (sigprocmask(SIG_BLOCK, &action.sa_mask, NULL) < 0) {
         log_emit(LOG_LEVEL_ERROR, "could not block shutdown signals");
         result = EXIT_FAILURE;
     }
     accesslog_detach(access->log);
-    if (attached) {
-        logsink_detach(selector);
-        attached = false;
-    }
     socks5_server_free(server);
     server = NULL;
     resolver_destroy(resolver);
@@ -295,7 +291,7 @@ restore_signals:
 
 done:
     if (attached) {
-        logsink_detach(selector);
+        logsink_detach_nowait(selector);
     }
     selector_destroy(selector);
     return result;

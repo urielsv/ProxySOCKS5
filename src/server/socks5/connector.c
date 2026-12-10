@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "common/log.h"
@@ -169,6 +170,63 @@ static bool complete_attempt(struct connector *c) {
     return true;
 }
 
+static int64_t clock_ms(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
+        return -1;
+    }
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static enum connector_status await_attempt(struct connector *c, bool retry) {
+    const int64_t now = clock_ms();
+    if (now < 0 || now >= c->deadline_ms) {
+        fail_attempt(c, now < 0 ? errno : ETIMEDOUT);
+        return CONNECTOR_FAILED;
+    }
+    uint32_t remaining = (uint32_t)(c->deadline_ms - now);
+    if (retry && remaining > 10) {
+        /* A socket with no queued connect can stay writable. Back off via
+         * the selector instead of spinning on its write readiness. */
+        remaining = 10;
+    }
+    const fd_interest interest = retry ? OP_NOOP : OP_WRITE;
+    if (c->registered) {
+        if (selector_set_interest(c->env.selector, c->fd, interest) != SELECTOR_SUCCESS) {
+            fail_attempt(c, EIO);
+            return CONNECTOR_FAILED;
+        }
+    } else if (!register_attempt(c, interest)) {
+        fail_attempt(c, ENOMEM);
+        return CONNECTOR_FAILED;
+    }
+    if (selector_set_timeout(c->env.selector, c->fd, remaining) != SELECTOR_SUCCESS) {
+        fail_attempt(c, EIO);
+        return CONNECTOR_FAILED;
+    }
+    c->retry_connect = retry;
+    c->status = CONNECTOR_PENDING;
+    return CONNECTOR_PENDING;
+}
+
+static enum connector_status try_connect(struct connector *c) {
+    int (*connect_socket)(int, const struct sockaddr *, socklen_t) =
+        c->env.connect_socket != NULL ? c->env.connect_socket : connect;
+    const int result = connect_socket(c->fd, (const struct sockaddr *)&c->peer, c->peer_len);
+    if (result == 0 || errno == EISCONN) {
+        return complete_attempt(c) ? CONNECTOR_CONNECTED : CONNECTOR_FAILED;
+    }
+    const int error = errno;
+    if (error == EAGAIN || error == EWOULDBLOCK) {
+        return await_attempt(c, true);
+    }
+    if (error == EINPROGRESS || error == EALREADY || error == EINTR) {
+        return await_attempt(c, false);
+    }
+    fail_attempt(c, error);
+    return CONNECTOR_FAILED;
+}
+
 enum connector_status connector_start(struct connector *c) {
     if (c->env.selector == NULL || c->env.handler == NULL || c->env.handler->handle_close == NULL) {
         c->tally.last_error = EINVAL;
@@ -210,28 +268,17 @@ enum connector_status connector_start(struct connector *c) {
             return CONNECTOR_FAILED;
         }
 
+        const int64_t started = clock_ms();
+        if (started < 0) {
+            fail_attempt(c, errno);
+            return CONNECTOR_FAILED;
+        }
+        c->deadline_ms = started + settings_uint(c->env.settings, SETTING_CONNECT_TIMEOUT) * 1000u;
         c->attempt_started = true;
-        if (connect(c->fd, peer, c->peer_len) == 0) {
-            if (complete_attempt(c)) {
-                return CONNECTOR_CONNECTED;
-            }
-            continue;
+        const enum connector_status status = try_connect(c);
+        if (status != CONNECTOR_FAILED) {
+            return status;
         }
-
-        if (errno == EINPROGRESS || errno == EINTR) {
-            uint32_t timeout_ms = settings_uint(c->env.settings, SETTING_CONNECT_TIMEOUT) * 1000u;
-            if (!register_attempt(c, OP_WRITE)) {
-                fail_attempt(c, ENOMEM);
-                continue;
-            }
-            if (selector_set_timeout(c->env.selector, c->fd, timeout_ms) != SELECTOR_SUCCESS) {
-                fail_attempt(c, EIO);
-                continue;
-            }
-            c->status = CONNECTOR_PENDING;
-            return CONNECTOR_PENDING;
-        }
-        fail_attempt(c, errno);
     }
     return CONNECTOR_FAILED;
 }
@@ -239,6 +286,9 @@ enum connector_status connector_start(struct connector *c) {
 enum connector_status connector_on_writable(struct connector *c) {
     if (!c->registered || c->status != CONNECTOR_PENDING) {
         return c->registered ? c->status : CONNECTOR_FAILED;
+    }
+    if (c->retry_connect) {
+        return CONNECTOR_PENDING;
     }
     int error;
     socklen_t len = sizeof(error);
@@ -248,10 +298,29 @@ enum connector_status connector_on_writable(struct connector *c) {
         }
         error = errno;
     }
-    if (error != 0) {
+    if (error == EINPROGRESS || error == EALREADY || error == EINTR) {
+        return CONNECTOR_PENDING;
+    }
+    if (error == EAGAIN || error == EWOULDBLOCK) {
+        if (await_attempt(c, true) == CONNECTOR_PENDING) {
+            return CONNECTOR_PENDING;
+        }
+    } else if (error != 0) {
         fail_attempt(c, error);
-    } else if (complete_attempt(c)) {
-        return CONNECTOR_CONNECTED;
+    } else {
+        struct sockaddr_storage peer;
+        socklen_t peer_len = sizeof(peer);
+        if (getpeername(c->fd, (struct sockaddr *)&peer, &peer_len) == 0) {
+            if (complete_attempt(c)) {
+                return CONNECTOR_CONNECTED;
+            }
+        } else if (errno == ENOTCONN || errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            if (await_attempt(c, true) == CONNECTOR_PENDING) {
+                return CONNECTOR_PENDING;
+            }
+        } else {
+            fail_attempt(c, errno);
+        }
     }
     return connector_start(c);
 }
@@ -260,8 +329,31 @@ enum connector_status connector_on_timeout(struct connector *c) {
     if (!c->registered || c->status != CONNECTOR_PENDING) {
         return c->registered ? c->status : CONNECTOR_FAILED;
     }
+    if (c->retry_connect) {
+        const int64_t now = clock_ms();
+        if (now >= 0 && now < c->deadline_ms) {
+            const enum connector_status status = try_connect(c);
+            return status == CONNECTOR_FAILED ? connector_start(c) : status;
+        }
+        if (now < 0) {
+            fail_attempt(c, errno);
+            return connector_start(c);
+        }
+    }
     fail_attempt(c, ETIMEDOUT);
     return connector_start(c);
+}
+
+int connector_registered_fd(const struct connector *c) {
+    return c->registered ? c->fd : -1;
+}
+
+enum socks5_reply connector_attempt_reply(const struct connector *c) {
+    return connector_failure_reply(&c->tally);
+}
+
+const struct sockaddr *connector_peer(const struct connector *c) {
+    return c->peer_len != 0 ? (const struct sockaddr *)&c->peer : NULL;
 }
 
 int connector_take_fd(struct connector *c) {
