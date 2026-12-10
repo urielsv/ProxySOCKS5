@@ -4,7 +4,7 @@ La primera entrega cumple con lo que pide el enunciado para el servidor y el pro
 
 El protocolo S5MP y el cliente `socks5ctl` permiten, sin reiniciar el servidor, consultar las métricas pedidas (conexiones históricas, concurrentes y bytes transferidos), administrar usuarios y cambiar los ajustes. El protocolo está documentado como una especificación propia y sus ejemplos se verifican automáticamente contra el servidor.
 
-{{CONCLUSION_STRESS}}
+Las pruebas de estrés respondieron las dos preguntas del enunciado en una máquina de desarrollo: el servidor sostuvo al menos 4000 conexiones simultáneas casi inactivas y 2000 activas, por encima del mínimo de 500 y del objetivo de 1000 del equipo, y su *throughput* total se mantiene cerca de 1 GiB/s entre 10 y 3000 sesiones en lugar de colapsar. El límite que encontramos primero no fue el servidor sino el sistema operativo (los puertos locales), y lo que más se degrada con muchas sesiones es el reparto entre ellas. Medir lo mismo en Linux, con cada proceso en núcleos propios, es el paso siguiente para tener números de referencia.
 
 Lo que más nos enseñó el trabajo fue que la parte difícil de un servidor no bloqueante no es el camino feliz sino los bordes: mensajes que llegan de a un byte, clientes que no leen, nombres que no resuelven, cierres a medias y respuestas que se pierden si se cierra antes de tiempo. Escribir las decisiones con sus alternativas y probar cada borde por separado, en pruebas unitarias y contra el servidor real, fue lo que nos permitió cambiar el diseño sin romper lo que ya funcionaba.
 

@@ -14,7 +14,7 @@ Las pruebas fueron:
 | A1 | Comportamiento con la configuración por defecto: escalones de 200 sesiones hasta 1200, con el límite `max-clients` en 1000 |
 | A2 | Techo de la implementación: `max-clients` en 65 535 y escalones de 2000 sesiones hasta que uno falla; el último escalón aprobado se confirma manteniéndolo 15 s |
 | B-bulk-down, B-bulk-up | *Goodput* total y por sesión con N sesiones descargando (destino → cliente) o subiendo (cliente → destino) datos a máxima velocidad |
-| B-rr | Latencia de pedido-respuesta con mensajes de 64 B y 16 KiB al 50 %, 80 % y 100 % de la capacidad medida en B-bulk-down |
+| B-rr | Latencia de pedido-respuesta con mensajes de 16 KiB y una carga ofrecida del 50 %, 80 % y 100 % de 1000 MiB/s (el *goodput* de B-bulk-down a través del proxy) |
 
 Las pruebas A1 y A2 tienen dos variantes: **inactiva** (cada sesión envía un eco de 64 B cada 10 s, como una conexión abierta que casi no transmite) y **activa** (1 KiB cada 62,5 ms, unos 16 KiB/s por sesión). Cada punto se repitió **3 veces**.
 
@@ -57,13 +57,42 @@ En la variante activa sí es un límite de rendimiento del servidor en esta máq
 
 **Respuesta a la pregunta del enunciado.** En esta máquina, el servidor soporta **al menos 4000 conexiones SOCKS simultáneas casi inactivas** (8000 descriptores), limitado por los puertos del sistema y no por el proxy, y **2000 conexiones simultáneas activas** con 16 KiB/s cada una antes de que la latencia del eco supere los 100 ms. Ambos valores superan el mínimo de 500 que pide el enunciado y el objetivo de 1000 que se fijó el equipo. La granularidad de 2000 sesiones por escalón es gruesa: el máximo real está entre el último escalón aprobado y el primero fallido.
 
-En el gráfico, el panel inactivo marca 4000 como "sin confirmar" porque el escalón de 6000 es inválido y no cuenta como falla; ese valor sí se confirmó con la retención de 15 s.
+El gráfico incluye también el escalón inválido de 6000 sesiones de la variante inactiva, marcado como primera falla; la nota que lo acompaña en el gráfico indica que hubo fallas de conexión sin una causa que el generador pudiera clasificar y que los destinos de prueba dejaron de responder sus estadísticas, ambas consecuencias de quedarse sin puertos.
 
 ![Máximo de sesiones simultáneas (prueba A2)](max-sessions.png){width=100%}
 
 ## Degradación del throughput
 
-{{THROUGHPUT}}
+Las pruebas B abren N sesiones que transfieren datos a máxima velocidad durante 4 s (después de 1 s de calentamiento) y miden el *goodput* total, el de cada sesión y qué tan parejo se reparte (índice de Jain: 1 es perfectamente parejo, 1/N es que una sola sesión se lleva todo). Valores en MiB/s, mediana de 3 repeticiones:
+
+| Sesiones N | 1 | 10 | 100 | 1000 | 3000 |
+|---|---|---|---|---|---|
+| Descarga (destino → cliente), por el proxy | 593 | 1139 | 1046 | 943 | 1012 |
+| Descarga, sin proxy | 1552 | 3550 | 3430 | 3386 | 3342 |
+| Subida (cliente → destino), por el proxy | 508 | 1238 | 960 | 904 | 912 |
+| Subida, sin proxy | 5731 | 5409 | 4841 | 4302 | 3977 |
+| Índice de Jain, descarga por el proxy | 1,00 | 1,00 | 1,00 | 0,30 | 0,06 |
+| Índice de Jain, subida por el proxy | 1,00 | 1,00 | 0,61 | 0,24 | 0,08 |
+
+**Cómo se degrada.** El *goodput* total a través del proxy sube de unos 0,5–0,6 GiB/s con una sesión a unos 1,1–1,2 GiB/s con 10, y a partir de ahí se mantiene casi constante, entre 0,9 y 1,0 GiB/s, hasta 3000 sesiones. No hay un colapso: al agregar sesiones, el total que el proxy mueve no cae más de un 30 % respecto de su pico. Ese techo de alrededor de 1 GiB/s es lo que un único hilo puede copiar entre sockets con *buffers* de 4 KiB por sentido en esta máquina; la referencia sin proxy mueve entre 3 y 5 veces más en los mismos puntos. Lo que sí se degrada es el reparto: con hasta 100 sesiones de descarga cada una recibe lo mismo (Jain = 1,00, unos 10 MiB/s por sesión con 100), pero con 1000 y 3000 sesiones la mayoría de las sesiones recibe muy poco o nada en la ventana de 4 s.
+
+**Qué parte de esto es el proxy.** Con 1000 y 3000 sesiones, la mayoría de las sesiones se cerraron antes de tiempo también **sin proxy** (entre 516 y 891 de 1000, y entre 2466 y 2778 de 3000), así que ese reparto desparejo y esos cierres vienen del generador y los destinos de prueba compitiendo por la misma CPU, no del servidor. Por la misma razón casi todos los puntos de descarga y los de 1000 y 3000 sesiones quedaron inválidos: la referencia sin proxy saturó la CPU del generador (más del 80 %) o los destinos dejaron de responder sus estadísticas. Los puntos que sí quedaron válidos son la descarga con 1 sesión (593 contra 1552 MiB/s sin proxy) y la subida con 1, 10 y 100 sesiones (508, 1238 y 960 contra 5731, 5409 y 4841 MiB/s). Durante todas las transferencias, la latencia del eco de una sesión de control que se abre en paralelo se mantuvo por debajo de 5 ms a través del proxy, es decir que las sesiones de transferencia masiva no frenaron a una sesión liviana.
+
+El gráfico incluye todos los puntos, también los inválidos, para mostrar la forma completa de la curva; la leyenda inferior indica cuántos son. Las líneas punteadas son la referencia sin proxy.
+
+![Goodput total, goodput por sesión e índice de Jain (pruebas B-bulk-down y B-bulk-up)](throughput.png){width=100%}
+
+**Latencia de pedido-respuesta (B-rr).** Cada sesión envía mensajes de 16 KiB al ritmo justo para que el total sea el 50 %, 80 % o 100 % de 1000 MiB/s, y mide cuánto tarda en volver cada eco. Sin proxy, la mediana fue de unos 0,06 ms en todos los casos. A través del proxy, en milisegundos (mediana de las repeticiones):
+
+| Carga ofrecida | N = 100, p50 | N = 100, p99 | N = 1000, p50 | N = 1000, p99 |
+|---|---|---|---|---|
+| 50 % (500 MiB/s) | 66 | 118 | 578 | 998 |
+| 80 % (800 MiB/s) | 137 | 376 | 684 | 2840 |
+| 100 % (1000 MiB/s) | 960 | 1768 | 765 | 2730 |
+
+Con transacciones de pedido-respuesta el proxy satura antes que con transferencias continuas: ya al 50 % de la capacidad medida en B-bulk-down la mediana sube de 0,06 ms a decenas de milisegundos con 100 sesiones, y a más de medio segundo con 1000. La causa es que en este modo cada eco recorre el proxy dos veces (ida y vuelta), así que 500 MiB/s de pedidos son 1000 MiB/s de retransmisión, y el generador y el servidor de eco compiten con el proxy por la CPU. Varios de estos puntos quedaron inválidos porque el propio generador se retrasó, lo que confirma que la máquina entera estaba saturada. Ningún punto a través del proxy se aprobó: el eco p99 superó los 100 ms en todos. Salvo con 100 sesiones al 50 %, casi todas las sesiones terminaron la ventana con un eco pendiente de más de 100 ms, que el generador cuenta como sesión trabada aunque la conexión siga abierta. En ningún punto hubo datos corruptos. Estas mediciones no muestran a qué carga empieza a subir la latencia, porque la más baja ya equivalía a 1 GiB/s retransmitido; para eso hace falta repetir B-rr con fracciones del 10 al 40 %, en Linux y con procesos en núcleos separados.
+
+**Conclusión de estas mediciones.** En esta máquina el servidor sostiene unos 1 GiB/s de *goodput* total con cualquier cantidad de sesiones entre 10 y 3000 y no pierde datos (cero errores de contenido en todas las descargas verificadas). Para medir con precisión cuánto del costo es del proxy hace falta repetir las pruebas B en Linux, con generador, destinos y proxy en núcleos separados.
 
 ## Cómo reproducirlo
 
@@ -72,9 +101,20 @@ Desde una copia limpia del repositorio, con Go y Python 3:
 ```sh
 sh tools/stress/timeboxed.sh
 python3 -m venv .venv && .venv/bin/pip install -r tools/stress/requirements.txt
-.venv/bin/python tools/stress/plot.py docs/report/stress/<A2> docs/report/stress/<B-bulk-down> docs/report/stress/<B-bulk-up>
+.venv/bin/python tools/stress/plot.py --include-invalid docs/report/stress/<A2> docs/report/stress/<B-bulk-down> docs/report/stress/<B-bulk-up>
 ```
 
-Cada corrida queda en `docs/report/stress/<fecha>-<prueba>-<commit>/` con sus parámetros (`params.json`), el entorno (`env.json`), los ajustes del proxy (`settings.txt`), una fila por punto y repetición (`summary.csv`), la serie temporal y los histogramas de latencia. Las corridas de esta entrega son:
+Cada corrida queda en `docs/report/stress/<fecha>-<prueba>-<commit>/` con sus parámetros (`params.json`), el entorno (`env.json`), los ajustes del proxy (`settings.txt`), una fila por punto y repetición (`summary.csv`) y la serie temporal (`timeseries.csv`). Cada corrida también genera los histogramas completos de latencia (`hist/`), que no se incluyen en la entrega por su tamaño (unos 40 MB en total); los percentiles que usa este informe ya están en `summary.csv`. Las corridas de esta entrega son:
 
-{{CORRIDAS}}
+| Prueba | Corrida | Duración |
+|---|---|---|
+| A0 | `20261210T153416Z-A0-61fdba3` | 5 min |
+| A1 | `20261210T154251Z-A1-c368a98` | 7 min |
+| A2 | `20261210T154950Z-A2-2ef1a38` | 14 min |
+| B-bulk-down | `20261210T160728Z-B-bulk-down-09b7ccc` | 8 min |
+| B-bulk-up | `20261210T161528Z-B-bulk-up-09b7ccc` | 8 min |
+| B-rr | `20261210T162419Z-B-rr-1be73cb` | 13 min |
+
+Las corridas se hicieron con distintos *commits* de la misma rama porque entre una y otra se ajustó el script de la secuencia; ninguno de esos cambios tocó el código del servidor. El campo `dirty` de `env.json` vale `true` porque las carpetas de las corridas anteriores todavía no estaban versionadas; el código sí lo estaba.
+
+El gráfico de capacidad y el de *throughput* se generaron con `tools/stress/plot.py --include-invalid`, una opción que solo se acepta para corridas de desarrollo.

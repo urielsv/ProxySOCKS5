@@ -124,7 +124,9 @@ See [profiling](../profile/README.md) for the on-demand profile service.
 
 ## Report measurements (0006/T13)
 
-Run this sequence from a clean checkout on the reference Linux host after applying the tuning above.
+`tools/stress/timeboxed.sh` runs the six tests in order with three repetitions and shortened holds, grids and windows, so the whole sequence takes about 50 minutes. It is sized for a host without tuning, and it resumes from a named test (`tools/stress/timeboxed.sh B-bulk-down`). The recorded runs in `docs/report/stress/` come from it.
+
+For the full-length method, run this sequence from a clean checkout on the reference Linux host after applying the tuning above.
 Keep the same release revision and the default three repetitions throughout;
 A1 and A2 read the latest A0 rate, the bulk grid reads the latest A2 capacity,
 and B-rr reads the bulk capacity.

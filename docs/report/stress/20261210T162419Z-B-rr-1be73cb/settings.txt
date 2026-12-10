@@ -1,0 +1,12 @@
+no-auth off
+allow-loopback on
+max-clients 1064
+io-buffer-size 4096
+handshake-timeout 10
+resolve-timeout 5
+connect-timeout 5
+idle-timeout 300
+mgmt-idle-timeout 300
+log-level warn
+keep-sessions-on-delete off
+dissectors on
